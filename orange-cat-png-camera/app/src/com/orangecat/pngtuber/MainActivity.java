@@ -1217,10 +1217,24 @@ public class MainActivity extends Activity {
             if (last != null) for (String[] sc : loadScenes())
                 if (sc[0].equals(last)) applyScene(sc);
         }
+        if (snapshotMode && stillBitmap == null) {
+            String su = prefs.getString("snapshotStillUri", null);
+            if (su != null) {
+                stillBitmap = loadBitmap(Uri.parse(su));
+                if (stillBitmap != null) {
+                    if (currentModel == null) { currentModel = new Model(); currentModel.name = "Still Image"; }
+                    ensureBitmaps(currentModel);
+                    for (int i = 0; i < 4; i++) currentModel.bitmaps[i] = stillBitmap;
+                    modelView.setModel(currentModel);
+                }
+            }
+        }
         if (currentModel == null) toast("No model yet — make one in Model Set Up");
 
         modelButtons = new LinearLayout(this);
         modelButtons.setOrientation(LinearLayout.HORIZONTAL);
+        boolean portraitTop = getResources().getDisplayMetrics().widthPixels
+                < getResources().getDisplayMetrics().heightPixels;
         FrameLayout.LayoutParams blp = new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
         blp.gravity = Gravity.TOP | Gravity.END;
@@ -1242,7 +1256,27 @@ public class MainActivity extends Activity {
             showModelMode();
         }));
         modelButtons.addView(smallButton("Back", v -> { settingsTab = 0; stopMic(); stopCamera(); showHome(); }));
-        root.addView(modelButtons);
+        if (portraitTop) {
+            float wDp = getResources().getDisplayMetrics().widthPixels
+                    / getResources().getDisplayMetrics().density;
+            float ts = wDp < 360 ? 10 : wDp < 480 ? 12 : 14;
+            for (int i = 0; i < modelButtons.getChildCount(); i++) {
+                View c = modelButtons.getChildAt(i);
+                if (c instanceof Button) { ((Button) c).setTextSize(ts); ((Button) c).setSingleLine(true);
+                    c.setPadding(dp(8), dp(5), dp(8), dp(5)); }
+            }
+            android.widget.HorizontalScrollView hsv = new android.widget.HorizontalScrollView(this);
+            hsv.setHorizontalScrollBarEnabled(false);
+            FrameLayout.LayoutParams hlp = new FrameLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+            hlp.gravity = Gravity.TOP | Gravity.END;
+            hlp.setMargins(dp(76), dp(12), dp(8), 0);
+            hsv.setLayoutParams(hlp);
+            modelButtons.setLayoutParams(new ViewGroup.LayoutParams(
+                    ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+            hsv.addView(modelButtons);
+            root.addView(hsv);
+        } else root.addView(modelButtons);
         Button lockBtn = smallButton(orientationLocked ? "\u21bb\uD83D\uDD12" : "\u21bb\uD83D\uDD13", null);
         FrameLayout.LayoutParams llp = new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
@@ -1288,8 +1322,10 @@ public class MainActivity extends Activity {
             controls.setOrientation(landscape ? LinearLayout.VERTICAL : LinearLayout.HORIZONTAL);
             controls.setGravity(Gravity.CENTER);
             controls.setAlpha(0.7f);
-            Button toggle = smallButton(photoMode ? "\uD83D\uDCF7" : "\uD83C\uDFA5", v -> {
-                photoMode = !photoMode; showModelMode();
+            Button toggle = smallButton(photoMode ? "\uD83D\uDCF7" : "\uD83C\uDFA5", null);
+            toggle.setOnClickListener(v -> {
+                photoMode = !photoMode;
+                toggle.setText(photoMode ? "\uD83D\uDCF7" : "\uD83C\uDFA5");
             });
             toggle.setTextSize(30);
             Button capture = new Button(this);
@@ -1594,7 +1630,7 @@ public class MainActivity extends Activity {
     void showSelectModel() {
         loadModelsFromDcim();
         List<Model> list = new ArrayList<>(models.values());
-        if (list.isEmpty()) { toast("No models yet \u2014 make one in Model Set Up"); return; }
+        if (list.isEmpty() && !snapshotMode) { toast("No models yet \u2014 make one in Model Set Up"); return; }
         GridView grid = new GridView(this);
         grid.setNumColumns(2);
         grid.setPadding(dp(16), dp(16), dp(16), dp(16));
@@ -1941,8 +1977,12 @@ public class MainActivity extends Activity {
                 }
             }).start();
         } else if (req == REQ_STILL && result == RESULT_OK && data != null && data.getData() != null) {
+            try { getContentResolver().takePersistableUriPermission(data.getData(),
+                    Intent.FLAG_GRANT_READ_URI_PERMISSION); } catch (Exception ignored) {}
+            prefs.edit().putString("snapshotStillUri", data.getData().toString()).apply();
             stillBitmap = loadBitmap(data.getData());
-            if (stillBitmap != null && currentModel != null) {
+            if (stillBitmap != null) {
+                if (currentModel == null) { currentModel = new Model(); currentModel.name = "Still Image"; models.put(currentModel.name, currentModel); }
                 ensureBitmaps(currentModel);
                 for (int i = 0; i < 4; i++) currentModel.bitmaps[i] = stillBitmap;
                 if (modelView != null) modelView.setModel(currentModel);
@@ -3363,8 +3403,9 @@ public class MainActivity extends Activity {
         final Paint boxPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
         final Paint handlePaint = new Paint(Paint.ANTI_ALIAS_FLAG);
         GestureDetector gestures;
+        android.view.ScaleGestureDetector scaleGestures;
         int dragMode; // 0 none, 1 move, 2 corner, 3 edgeX, 4 edgeY, 5 rotate
-        float lastX, lastY, startAngle, startRotation, startDist, startScaleX, startScaleY;
+        float lastX, lastY, startAngle, startRotation, startDist, startScaleX, startScaleY, pinchDist;
 
         ModelView(Context ctx) {
             super(ctx);
@@ -3373,6 +3414,17 @@ public class MainActivity extends Activity {
             boxPaint.setStrokeWidth(dp(2));
             handlePaint.setColor(Color.WHITE);
             handlePaint.setStyle(Paint.Style.FILL);
+            scaleGestures = new android.view.ScaleGestureDetector(ctx,
+                new android.view.ScaleGestureDetector.SimpleOnScaleGestureListener() {
+                    @Override public boolean onScale(android.view.ScaleGestureDetector d) {
+                        if (!editing) return false;
+                        float f = d.getScaleFactor();
+                        scaleX = Math.max(0.05f, scaleX * f);
+                        scaleY = Math.max(0.05f, scaleY * f);
+                        invalidate();
+                        return true;
+                    }
+                });
             gestures = new GestureDetector(ctx, new GestureDetector.SimpleOnGestureListener() {
                 @Override public boolean onDoubleTap(MotionEvent e) {
                     if (model == null || recording) return true;
@@ -3551,8 +3603,24 @@ public class MainActivity extends Activity {
         }
 
         @Override public boolean onTouchEvent(MotionEvent e) {
+            if (getParent() != null) getParent().requestDisallowInterceptTouchEvent(true);
+            scaleGestures.onTouchEvent(e);
+            if (e.getPointerCount() > 1) return true;
             gestures.onTouchEvent(e);
             if (model == null || recording) return true;
+            if (editing && e.getPointerCount() == 2) {
+                float dx = e.getX(0) - e.getX(1), dy = e.getY(0) - e.getY(1);
+                float dist = (float) Math.hypot(dx, dy);
+                if (e.getActionMasked() == MotionEvent.ACTION_MOVE && pinchDist > 0) {
+                    float f = dist / pinchDist;
+                    scaleX = Math.max(0.05f, scaleX * f);
+                    scaleY = Math.max(0.05f, scaleY * f);
+                    invalidate();
+                }
+                pinchDist = dist;
+                return true;
+            }
+            pinchDist = 0;
             float x = e.getX(), y = e.getY();
             switch (e.getActionMasked()) {
                 case MotionEvent.ACTION_DOWN:
