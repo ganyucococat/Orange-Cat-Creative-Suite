@@ -1,0 +1,89 @@
+# Video Trimmer — concept confirmed by Cat 2026-12-13 (do not build until Cat says to build)
+- Based on Horizontal Video Editing Instructions, EXCLUDING subtitles (normal version only).
+- Remove blank front/back silence; keep watching silence, natural pauses, laughter.
+- Two-startings check at front: ask Cat which starting to use, never guess.
+- Export: source resolution/fps preserved, H.264 CRF 17 preset veryfast, frame-accurate re-encode cuts.
+- Hybrid MP4 = OBS-style fragmented MP4. Keep ALL audio tracks and their channels/layout/sample rate (do not collapse to first stereo track).
+- Open questions: separate portable app vs app folder inside main portable folder like Exclude Maker; app name; queue/batch; title/filename rules; two-startings prompt UI; audio copy vs re-encode per track.
+- Leave a 4-frame buffer at front and back: cut in 4 frames before first speech/content, cut out 4 frames after last speech/content (frame duration from source fps).
+- Placement: separate portable app (own folder/zip, not inside Episode to Montage folder).
+- UI similar to Episode to Montage app: drag/drop + Load file, queue system, select output folder, Open Output Folder after export. Instead of 5/10-min buttons, a single "Trim now" button.
+- Output filename = same name as source (no "trimmed" suffix). Never overwrite: if name exists, add 01, then 02, etc.
+- Assumed defaults pending Cat correction: same theme, Completed + meow + Continue/Quit + Open Output Folder, two-startings popup pick Starting 1/2, progress/cancel, failed files skipped/reported, temp name Video Trimmer, version only in zip filename.
+- End report includes "Redo failed exports" option when any exports failed, re-running only failed files with same settings.
+- Cat 2026-12-13: export/build the trimmer once the current V0.02 build is done. Queued after V0.02 delivery, same progress/usage reporting.
+- Suppress black command/console windows for all subprocesses on Windows.
+- Trimmer needs no general preview. Two-startings check per individual video per Horizontal document; if detected, show preview of affected portion + 5 seconds for user to decide Start A or B.
+- No black command windows (already noted).
+- Queued: frame buffer amount manually adjustable (click to change), default 4 frames, setting saved, Reset button returns to default.
+- UI cluttered (Cat screenshot V0.02): redesign cleaner layout, fix overlapping drag-drop/Load, title/subtitle cutoff.
+- Redesign approved: main screen Trim / Output Folder / Settings; Trim screen drag-drop + queue + Trim now only; Settings completion sound + frame buffer reset. Rebuild after montage V0.04.
+- BUG KIV: minimize during trim, window cannot reopen until complete. Fix later with visual revisit.
+- Update preview system similar to montage libmpv for smooth previews (two-startings preview).
+- Main screen 4 things: Auto Trim, Manual Trim, Output folder, Sound setting (meow).
+- Auto Trim leads to existing drag-drop list flow.
+- Manual Trim works like montage editor: mark start and end, trim out things before start and after end only (keep between).
+- BUG V0.04 Manual Trim: left/right arrows do not move play marker. Snap Start/End button text truncated.
+- Next build: clear detailed audio waveform in timeline like Premiere screenshot (taller, detailed peaks).
+- Front page Sound Setting renamed Settings.
+- Ctrl+Z undo for timeline selection (Manual Trim).
+- Manual Trim layout: top footage preview, bottom waveform timeline.
+- Ctrl+Z undo limited to last 5 moves.
+- Ctrl+Z cache erased when leaving editing screen.
+- Manual Trim Back triggers are-you-sure confirmation.
+- Once backed out, empty footage from Manual Trim editor; re-entering is fresh screen.
+- Separate vertical phone-format window version of trimmer: everything more or less same, catered vertical manner.
+- Vertical version named 0.06vertical (zip Video-Trimmer-V0.06vertical-Windows-Portable.zip).
+- Moving forward keep vertical version maintained alongside normal for vertical testing.
+- Vertical branch implementation: same gui.py, vertical.json marker (or VIDEO_TRIMMER_VERTICAL=1) switches to 500x1083 (~9:19.5) stacked full-width touch layout; build_portable.py --vertical produces Video-Trimmer-V0.06vertical-Windows-Portable.zip (folder/exe "Video Trimmer Vertical", README-vertical.md). Check both layouts on every future trimmer change.
+- Packaging next iteration: horizontal + vertical in ONE zip, 2 folders inside, one per orientation. Wait for Cat confirm before building next iteration.
+- Preview status text: only "Preview ready" or "Preview loading", nothing else.
+- Undo button (turning arrow icon) at top-right above timeline (red mark location), same as Ctrl+Z.
+- Redo button (reverse turning arrow) next to undo button.
+- Redo shortcut Ctrl+Shift+Z.
+- Undo/redo buttons follow orange circle white icon style (button-style-reference.png).
+- Play button icon: orange circle white triangle style.
+- Restart icon circular arrows in orange-circle white style.
+- Snap icons: location pin, centre circle contains arrow left (Snap Start) / arrow right (Snap End), orange style.
+- Zoom icons plus/minus orange style.
+- Transport layout like media player reference: seek/progress bar, round buttons row.
+- Play button turns to pause icon when preview playing.
+- Behind each round button: pawprint texture white/dark orange low opacity.
+- Paw texture behind buttons CANCELLED by Cat, do not do.
+- Horizontal layout: transport buttons centred middle, undo/redo at corner above timeline right.
+- Icon buttons hover tooltip explains function.
+- Icon tooltip after 2 second hover.
+- V0.07 built 2026-12-13: ONE zip Video-Trimmer-V0.07-Windows-Portable.zip with 2 folders (Video Trimmer Horizontal + Video Trimmer Vertical); round orange transport (play/pause toggle, restart circular arrows, snap pins arrow L/R, zoom +/-), seek bar, undo/redo corner above timeline Ctrl+Z/Ctrl+Shift+Z last 5, preview status only Preview ready/loading, no paw texture.
+- Keep portion label: just timestamps, no explanation text.
+- Icons softer and nicer (rounded, softer edges/shading).
+- All buttons soft nicer style like reference.
+- Audio/volume slider to the side of preview (vertical too), not under.
+- Vertical: buttons below preview, timeline below buttons at bottom.
+- Controls/seek bar never overlap preview.
+- Keep timestamps + playhead time moved to right side.
+- Keep timestamps original place left (timestamps only); playhead time right above undo.
+- V0.08 built 2026-12-13: soft nicer all buttons/icons (gradient + shadow, rounded glyphs), keep timestamps only left, playhead right above undo, audio slider side of preview both orientations, buttons below preview/timeline below buttons/never overlap preview, icon tooltip 2s. ONE zip 2 folders.
+- Keep timestamps single line no wrap.
+- BUG V0.08 Manual Trim Not Responding, Preview loading blank while status Preview ready.
+- BUG Back crashed Manual Trim V0.08.
+- Android APK version: switches orientation based on device orientation; Load opens Android file selection; default output folder DCIM/Trimmed edits.
+- Packaging: 2 zips Windows + Android APK.
+- V0.09: Windows Back crash fix (libmpv terminate worker thread, deferred navigation), async probe/preview load watchdog, timestamps single line, pinch zoom timeline (touch gesture + Ctrl+wheel touchpad), touch tap/drag/scroll + keyboard arrows/space/Ctrl+Z/Shift+Z/brackets retained.
+- Android defaults confirmed: min Android 10 phones/tablets, debug-signed sideload, DCIM/Trimmed edits default changeable Settings, same-name 01/02, Auto multi-pick, meow+custom sound, fully offline no internet permission.
+- Android Cat test 2026-12-13: functionality OK, Completed saved DCIM/Trimmed edits; front menu buttons bigger, fonts/buttons more similar to Windows version.
+- Android V0.10 built 2026-12-13: restyled to match Vertical Windows (cat-badge header, 88dp full-width orange/purple menu buttons Auto/Manual/Output Folder/Settings, dashed load zone, stacked buttons all screens, round transport captions, exact palette); functionality unchanged V0.09. Drive app folder APK named Trim-V0.10.apk (Cat's naming pattern).
+- Android BUG: Auto Trim didn't start trimming (stuck, 0%).
+- Android: Output folder in Settings only, not startup/front menu.
+- Android BUG Open Output Folder doesn't work (opens Open with picker instead of folder).
+- Android V0.11 built 2026-12-13: Auto Trim hang fix (head/tail 3min window decode, live analysing/trimming progress, 12s decoder-stall abort per track, 90s analysis deadline, fallback untrimmed export with report note, cancellable), Open Output Folder opens directory document (externalstorage primary:DCIM/Trimmed edits or SAF tree, toast fallback, never video picker), Output Folder removed from front menu (Settings only). Drive app Trim-V0.11.apk.
+- Android: remove Open Output Folder option entirely.
+- Completed/export screen both Windows+Android: double-click (PC) / tap (mobile) output name opens it in a player.
+- Android BUG waveform does not load (stuck Waveform loading).
+- V0.13Stable packaging Windows zip: Dev folder (Vertical+Horizontal), Stable folder (V0.13 Horizontal only, not labelled horizontal). Exe orange cat icon like APK.
+- Android from 0.13 onwards updateable installs (same signing key/package, versionCode increment); 0.13 fresh install for Cat, later upgrades update.
+- Status 2026-12-13: trimmer software ready; design/UI elements later when Cat has time.
+- V0.13Stable (Cat 2026-12-13): Windows zip = Dev/ (Horizontal + Vertical) + Stable/ (horizontal only, folder/exe plain "Video Trimmer", no horizontal label); exe orange cat icon like APK embedded via .rc (assets/app-icon.ico). Android Trim-V0.13Stable.apk fresh install baseline; from 0.13 onwards every upgrade must update-install: same package com.cat.videotrimmer, same signing key android/signing/video-trimmer.keystore (see android/SIGNING.md, never regenerate), versionCode increments (13 at 0.13Stable).
+- Dev orientation labelled; Stable no orientation label. Drive app Dev Builds/Stable Builds.
+- App name: Orange CatNip (Cat 2026-12-13).
+- App name corrected: Orange Cat Nip.
+- V0.14Stable Orange Cat Nip: name change files/folders/app label only, in-app unchanged. Windows zip Dev labelled orientations + Stable unlabelled, uploaded Stable Builds; APK Nip-V0.14Stable.apk in Drive app/Stable APK, versionCode 14, same package/signing updateable.

@@ -1,0 +1,14 @@
+__pycache__/
+*.pyc
+build/
+dist/
+training-data/
+toolchain/
+.venv*/
+*.apk
+*.apk.idsig
+*.keystore
+*.zip
+*.exe
+*.dll
+*.so
