@@ -1,0 +1,214 @@
+name: Release Orange Cat Nip and Remix
+
+# Builds the Windows portable zips from source and publishes them,
+# together with the exact signed Android APKs, as GitHub Releases:
+#   nip-v0.14stable   Orange Cat Nip V0.14Stable (Stable + Dev + APK)
+#   remix-v0.15lite   Orange Cat Remix V0.15Lite (Dev + Stable folder + APK)
+# The APKs and the small binary app assets (icon, meow) are stored
+# base64-encoded under .github/release-assets/ because this repo is
+# uploaded as UTF-8 text only; they are decoded and hash-checked here.
+# The APKs are the original signed files, never rebuilt, so they keep
+# installing as updates. Signing keystores are never in this repo.
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - ".github/workflows/release.yml"
+      - ".github/release-assets/**"
+
+permissions:
+  contents: write
+
+concurrency:
+  group: orange-cat-releases
+  cancel-in-progress: false
+
+jobs:
+  release:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Decode exact APKs and binary app assets (hash-checked)
+        run: |
+          set -euo pipefail
+          mkdir -p release-files orange-cat-nip/assets orange-cat-remix/assets
+          base64 -d .github/release-assets/Nip-V0.14Stable.apk.b64 \
+            > release-files/Nip-V0.14Stable.apk
+          base64 -d .github/release-assets/Remix-V0.15Lite.apk.b64 \
+            > release-files/Remix-V0.15Lite.apk
+          for app in orange-cat-nip orange-cat-remix; do
+            base64 -d .github/release-assets/app-icon.ico.b64 \
+              > "$app/assets/app-icon.ico"
+            base64 -d .github/release-assets/app-icon.png.b64 \
+              > "$app/assets/app-icon.png"
+            base64 -d .github/release-assets/meow-selected.wav.b64 \
+              > "$app/assets/meow-selected.wav"
+          done
+          cat > /tmp/expected.sha256 <<'EOF'
+          2f60b0e5c06857c272790da1fab7dc324c2ef76d2ce4fa4ed67ec13558df428e  release-files/Nip-V0.14Stable.apk
+          98c916b9ec9f8e425b787d3929802e81828368bd35698a8d77eae108f66cb3ec  release-files/Remix-V0.15Lite.apk
+          bfb2e56a352ea0fb5e424e9cb1029875b8ea36a2722564d8b8e50b8d65ca9be9  orange-cat-nip/assets/app-icon.ico
+          4883686d52cbe98d1b01ceca6b00a0407c3a7f2ea0e634f926e7f5a3ba9114ce  orange-cat-nip/assets/app-icon.png
+          8f3bbba86a530c6b7ccdadd828dd533b55f17521c0592b88dba3f1cf4b49beb7  orange-cat-nip/assets/meow-selected.wav
+          EOF
+          sha256sum -c /tmp/expected.sha256
+          ls -lh release-files/
+
+      - name: Download pinned Windows build dependencies
+        run: |
+          set -euo pipefail
+          # Layout the existing build_portable.py scripts expect.
+          SHARED="$HOME/workspace/episode-to-montage"
+          DOWNLOADS="$SHARED/build/downloads"
+          mkdir -p "$DOWNLOADS" "$SHARED/build/mpv-win" \
+            "$SHARED/build/tools" \
+            "$HOME/workspace/goals/offline-video-editing-software-for-windows-and-android/files"
+          cp .github/release-assets/licenses/*.txt "$DOWNLOADS/"
+
+          curl -fL --retry 3 -o "$DOWNLOADS/python-embed.zip" \
+            https://www.python.org/ftp/python/3.12.8/python-3.12.8-embed-amd64.zip
+          python3 -m pip download --no-deps --dest "$DOWNLOADS" \
+            --platform win_amd64 --python-version 312 \
+            --implementation cp --abi abi3 \
+            "PySide6-Essentials==6.12.1" "PySide6-Addons==6.12.1" \
+            "shiboken6==6.12.1"
+          curl -fL --retry 3 -o "$DOWNLOADS/ffmpeg-win.zip" \
+            https://www.gyan.dev/ffmpeg/builds/packages/ffmpeg-9.1-essentials_build.zip
+          curl -fL --retry 3 -o /tmp/mpv-dev.7z \
+            "https://sourceforge.net/projects/mpv-player-windows/files/libmpv/mpv-dev-x86_64-20261108-git-55d3feb45c.7z/download"
+          command -v 7z >/dev/null || {
+            sudo apt-get update -qq
+            sudo apt-get install -y -qq p7zip-full
+          }
+          7z x -y -o/tmp/mpv-dev /tmp/mpv-dev.7z >/dev/null
+          cp /tmp/mpv-dev/libmpv-2.dll "$SHARED/build/mpv-win/libmpv-2.dll"
+          curl -fL --retry 3 -o /tmp/zig.tar.xz \
+            https://ziglang.org/download/0.13.0/zig-linux-x86_64-0.13.0.tar.xz
+          tar -xJf /tmp/zig.tar.xz -C "$SHARED/build/tools"
+          mv "$SHARED/build/tools/zig-linux-x86_64-0.13.0" \
+             "$SHARED/build/tools/zig"
+          "$SHARED/build/tools/zig/zig" version
+
+          # Remix build script expects these under its own build/ folder.
+          mkdir -p orange-cat-remix/build/tools
+          ln -s "$DOWNLOADS" orange-cat-remix/build/downloads
+          ln -s "$SHARED/build/mpv-win" orange-cat-remix/build/mpv-win
+          ln -s "$SHARED/build/tools/zig" orange-cat-remix/build/tools/zig
+          ls -lh "$DOWNLOADS"
+
+      - name: Build Orange Cat Nip V0.14Stable Windows portable
+        run: python3 orange-cat-nip/build_portable.py
+
+      - name: Build Orange Cat Remix V0.15Lite Windows portable
+        run: python3 orange-cat-remix/build_portable.py
+
+      - name: Verify zips contain Stable and Dev builds
+        run: |
+          set -euo pipefail
+          FILES="$HOME/workspace/goals/offline-video-editing-software-for-windows-and-android/files"
+          cp "$FILES/Orange-Cat-Nip-V0.14Stable-Windows-Portable.zip" release-files/
+          cp "$FILES/Orange-Cat-Remix-V0.15Lite-Windows-Portable.zip" release-files/
+          python3 - <<'PY'
+          import zipfile
+          checks = {
+              "release-files/Orange-Cat-Nip-V0.14Stable-Windows-Portable.zip": [
+                  "Stable/Orange Cat Nip/Orange Cat Nip.exe",
+                  "Dev/Orange Cat Nip Horizontal/Orange Cat Nip Horizontal.exe",
+                  "Dev/Orange Cat Nip Vertical/Orange Cat Nip Vertical.exe",
+              ],
+              "release-files/Orange-Cat-Remix-V0.15Lite-Windows-Portable.zip": [
+                  "Stable/Orange Cat Remix/Orange Cat Remix.exe",
+                  "Dev/Orange Cat Remix Horizontal/Orange Cat Remix Horizontal.exe",
+                  "Dev/Orange Cat Remix Vertical/Orange Cat Remix Vertical.exe",
+              ],
+          }
+          for path, names in checks.items():
+              with zipfile.ZipFile(path) as zf:
+                  assert zf.testzip() is None, path
+                  have = set(zf.namelist())
+                  for name in names:
+                      assert name in have, (path, name)
+              print("OK", path)
+          PY
+          (cd release-files && sha256sum \
+            Orange-Cat-Nip-V0.14Stable-Windows-Portable.zip \
+            Nip-V0.14Stable.apk > Nip-V0.14Stable-SHA256SUMS.txt && \
+            sha256sum \
+            Orange-Cat-Remix-V0.15Lite-Windows-Portable.zip \
+            Remix-V0.15Lite.apk > Remix-V0.15Lite-SHA256SUMS.txt)
+          ls -lh release-files/
+
+      - name: Publish GitHub Releases (Stable, Dev and APK downloads)
+        run: |
+          set -euo pipefail
+          cat > /tmp/nip-notes.md <<'EOF'
+          ## Downloads
+
+          - **Windows (Stable + Dev):** `Orange-Cat-Nip-V0.14Stable-Windows-Portable.zip`
+            - `Stable/Orange Cat Nip/` — Stable build, horizontal, no orientation label
+            - `Dev/Orange Cat Nip Horizontal/` — Dev build, horizontal
+            - `Dev/Orange Cat Nip Vertical/` — Dev build, vertical layout
+          - **Android APK:** `Nip-V0.14Stable.apk` (Android 10+, installs as an update)
+
+          Portable Windows build: unzip and run the `.exe` in the folder you want. No install needed.
+          EOF
+          cat > /tmp/remix-notes.md <<'EOF'
+          ## Downloads
+
+          - **Windows (Dev + Stable folder):** `Orange-Cat-Remix-V0.15Lite-Windows-Portable.zip`
+            - `Dev/Orange Cat Remix Horizontal/` — Dev build, horizontal
+            - `Dev/Orange Cat Remix Vertical/` — Dev build, vertical layout
+            - `Stable/Orange Cat Remix/` — horizontal, no orientation label
+          - **Android APK:** `Remix-V0.15Lite.apk` (Android 10+, installs as an update)
+
+          Lite montage detection model. Portable Windows build: unzip and run the `.exe` in the folder you want. No install needed.
+          EOF
+
+          if gh release view nip-v0.14stable >/dev/null 2>&1; then
+            gh release edit nip-v0.14stable \
+              --title "Orange Cat Nip V0.14Stable — Stable, Dev and APK" \
+              --notes-file /tmp/nip-notes.md
+            gh release upload nip-v0.14stable --clobber \
+              release-files/Orange-Cat-Nip-V0.14Stable-Windows-Portable.zip \
+              release-files/Nip-V0.14Stable.apk \
+              release-files/Nip-V0.14Stable-SHA256SUMS.txt
+          else
+            gh release create nip-v0.14stable \
+              --title "Orange Cat Nip V0.14Stable — Stable, Dev and APK" \
+              --notes-file /tmp/nip-notes.md \
+              release-files/Orange-Cat-Nip-V0.14Stable-Windows-Portable.zip \
+              release-files/Nip-V0.14Stable.apk \
+              release-files/Nip-V0.14Stable-SHA256SUMS.txt
+          fi
+
+          if gh release view remix-v0.15lite >/dev/null 2>&1; then
+            gh release edit remix-v0.15lite \
+              --title "Orange Cat Remix V0.15Lite — Dev, Stable folder and APK" \
+              --notes-file /tmp/remix-notes.md
+            gh release upload remix-v0.15lite --clobber \
+              release-files/Orange-Cat-Remix-V0.15Lite-Windows-Portable.zip \
+              release-files/Remix-V0.15Lite.apk \
+              release-files/Remix-V0.15Lite-SHA256SUMS.txt
+          else
+            gh release create remix-v0.15lite \
+              --title "Orange Cat Remix V0.15Lite — Dev, Stable folder and APK" \
+              --notes-file /tmp/remix-notes.md \
+              release-files/Orange-Cat-Remix-V0.15Lite-Windows-Portable.zip \
+              release-files/Remix-V0.15Lite.apk \
+              release-files/Remix-V0.15Lite-SHA256SUMS.txt
+          fi
+
+      - name: Verify releases and assets
+        run: |
+          set -euo pipefail
+          gh release list
+          gh release view nip-v0.14stable --json tagName,name,url,assets \
+            --jq '{tag:.tagName,name:.name,url:.url,assets:[.assets[]|{name,size}]}'
+          gh release view remix-v0.15lite --json tagName,name,url,assets \
+            --jq '{tag:.tagName,name:.name,url:.url,assets:[.assets[]|{name,size}]}'
