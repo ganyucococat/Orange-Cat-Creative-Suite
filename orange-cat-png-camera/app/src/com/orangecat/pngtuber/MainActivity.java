@@ -24,7 +24,9 @@ import android.widget.SeekBar;
 import android.widget.Switch;
 import android.hardware.display.DisplayManager;
 import android.hardware.display.VirtualDisplay;
+import android.media.AudioDeviceInfo;
 import android.media.AudioFormat;
+import android.media.AudioManager;
 import android.media.AudioRecord;
 import android.media.MediaRecorder;
 import android.media.projection.MediaProjection;
@@ -166,13 +168,38 @@ public class MainActivity extends Activity {
     int modelChangeSeconds = 5;
     boolean cameraMode, cameraOn, frontCamera, photoMode = true;
     boolean snapshotMode, muted; android.graphics.Bitmap stillBitmap;
+    boolean animLoopRunning, blinkScheduled, autoResizeCached = true;
     int settingsTab = 0, settingsScrollY = 0;
     String chosenCameraId;
+    String chosenMicKey, chosenMicName; // null = Auto (USB > Device > Bluetooth)
     ScrollView settingsScroll;
     android.view.TextureView cameraTexture;
     android.hardware.camera2.CameraDevice cameraDevice;
     TextView timerText;
     long recordStartMs;
+    // Recording timer (all modes): counts up while recording, 00.00 otherwise.
+    final Runnable timerTick = new Runnable() {
+        public void run() {
+            if (!recording) { resetTimerText(); return; }
+            updateTimerText();
+            ui.postDelayed(this, 100);
+        }
+    };
+    void updateTimerText() {
+        if (timerText == null) return;
+        long sec = Math.max(0, (android.os.SystemClock.elapsedRealtime() - recordStartMs) / 1000);
+        timerText.setText(String.format(Locale.US, "%02d.%02d", sec / 60, sec % 60));
+    }
+    void resetTimerText() {
+        ui.removeCallbacks(timerTick);
+        if (timerText != null) timerText.setText("00.00");
+    }
+    void startTimer() {
+        recordStartMs = android.os.SystemClock.elapsedRealtime();
+        ui.removeCallbacks(timerTick);
+        updateTimerText();
+        ui.postDelayed(timerTick, 100);
+    }
     int videoQuality = 2; // 0 Low 1 Medium 2 High(default)
     String recordDirUri, recordDirName;
 
@@ -398,10 +425,30 @@ public class MainActivity extends Activity {
         writeDcimText(DCIM_MODELS + "/" + m.name + "/", "emotes.txt", sb.toString());
     }
 
-    Bitmap loadBitmap(Uri uri) {
+    // Display decode is downsampled (max 2048px): full-res model PNGs drawn
+    // scaled every animation frame caused severe lag on weaker phones.
+    Bitmap loadBitmap(Uri uri) { return loadBitmap(uri, 2048); }
+    Bitmap loadBitmapFull(Uri uri) { return loadBitmap(uri, 0); }
+    Bitmap loadBitmap(Uri uri, int maxDim) {
         if (uri == null) return null;
-        try (InputStream in = getContentResolver().openInputStream(uri)) {
-            return BitmapFactory.decodeStream(in);
+        try {
+            if (maxDim <= 0) {
+                try (InputStream in = getContentResolver().openInputStream(uri)) {
+                    return BitmapFactory.decodeStream(in);
+                }
+            }
+            BitmapFactory.Options o = new BitmapFactory.Options();
+            o.inJustDecodeBounds = true;
+            try (InputStream in = getContentResolver().openInputStream(uri)) {
+                BitmapFactory.decodeStream(in, null, o);
+            }
+            int sample = 1;
+            while (o.outWidth / sample > maxDim || o.outHeight / sample > maxDim) sample *= 2;
+            o.inJustDecodeBounds = false;
+            o.inSampleSize = sample;
+            try (InputStream in = getContentResolver().openInputStream(uri)) {
+                return BitmapFactory.decodeStream(in, null, o);
+            }
         } catch (Exception e) { return null; }
     }
 
@@ -445,7 +492,7 @@ public class MainActivity extends Activity {
         return copyImageToDcim(source, modelName, null, state);
     }
     Uri copyImageToDcim(Uri source, String modelName, String emoteName, int state) throws Exception {
-        Bitmap bmp = loadBitmap(source);
+        Bitmap bmp = loadBitmapFull(source);
         if (bmp == null) throw new Exception("Could not read image");
         String rel = DCIM_MODELS + "/" + modelName + "/" +
                 (emoteName == null ? "" : "Emotes/" + emoteName + "/");
@@ -1107,7 +1154,7 @@ public class MainActivity extends Activity {
     }
 
     void copyImageToDcimPath(Uri src, String relPath, String baseName) throws Exception {
-        Bitmap bmp = loadBitmap(src);
+        Bitmap bmp = loadBitmapFull(src);
         if (bmp == null) throw new Exception("could not read image");
         ContentValues v = new ContentValues();
         v.put(MediaStore.Images.Media.DISPLAY_NAME, baseName + ".png");
@@ -1190,7 +1237,10 @@ public class MainActivity extends Activity {
     // ================= Model Mode =================
     void showModelMode() {
         screen = "model";
-        loadModelsFromDcim();               // auto-load last selected model
+        autoResizeCached = prefs.getBoolean("autoResize", true);
+        // DCIM scan on main thread is slow; models already loaded in onCreate
+        // and refreshed by editor/select flows. Only scan if none loaded.
+        if (models.isEmpty()) loadModelsFromDcim();
         FrameLayout root = new FrameLayout(this);
         cameraTexture = new android.view.TextureView(this);
         cameraTexture.setVisibility(cameraOn ? View.VISIBLE : View.GONE);
@@ -1243,18 +1293,29 @@ public class MainActivity extends Activity {
         if (!snapshotMode) modelButtons.addView(smallButton(cameraMode ? "Studio" : "Camera", v -> {
             cameraMode = !cameraMode; settingsTab = 0; showModelMode();
         }));
-        recordButton = smallButton("\u25cf Record", v -> toggleRecording());
+        recordButton = smallButton(recording ? "\u25a0 Stop" : "\u25cf Record", v -> toggleRecording());
         if (!cameraMode) modelButtons.addView(recordButton);
-        modelButtons.addView(smallButton(muted ? "Unmute" : "Mute", v -> {
-            muted = !muted; if (muted) { mouthOpen = false; refreshModelState(); } showModelMode();
-        }));
+        Button muteBtn = smallButton(muted ? "Unmute" : "Mute", null);
+        muteBtn.setOnClickListener(v -> {
+            muted = !muted;
+            if (muted) { mouthOpen = false; refreshModelState(); }
+            muteBtn.setText(muted ? "Unmute" : "Mute");
+        });
+        modelButtons.addView(muteBtn);
         modelButtons.addView(smallButton("Select Model", v -> showSelectModel()));
         modelButtons.addView(smallButton("Settings", v -> showSettings(settingsTab)));
-        if (cameraMode && !snapshotMode) modelButtons.addView(smallButton(cameraOn ? "Camera Off" : "Camera On", v -> {
-            cameraOn = !cameraOn;
-            if (cameraOn) startCamera(); else stopCamera();
-            showModelMode();
-        }));
+        if (cameraMode && !snapshotMode) {
+            Button camBtn = smallButton(cameraOn ? "Camera Off" : "Camera On", null);
+            camBtn.setOnClickListener(v -> {
+                cameraOn = !cameraOn;
+                camBtn.setText(cameraOn ? "Camera Off" : "Camera On");
+                if (cameraTexture != null)
+                    cameraTexture.setVisibility(cameraOn ? View.VISIBLE : View.GONE);
+                if (cameraOn) startCamera(); else stopCamera();
+                if (modelView != null) modelView.invalidate();
+            });
+            modelButtons.addView(camBtn);
+        }
         modelButtons.addView(smallButton("Back", v -> { settingsTab = 0; stopMic(); stopCamera(); showHome(); }));
         if (portraitTop) {
             float wDp = getResources().getDisplayMetrics().widthPixels
@@ -1303,19 +1364,21 @@ public class MainActivity extends Activity {
             }
         });
         root.addView(lockBtn);
+        // Timer in ALL modes (Studio/Camera/Snapshot)
+        timerText = new TextView(this);
+        timerText.setText("00.00");
+        timerText.setTextColor(Color.WHITE);
+        timerText.setTextSize(28);
+        timerText.setTypeface(Typeface.DEFAULT_BOLD);
+        timerText.setShadowLayer(6, 0, 2, Color.BLACK);
+        FrameLayout.LayoutParams tlp = new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        tlp.gravity = Gravity.TOP | Gravity.CENTER_HORIZONTAL;
+        tlp.setMargins(0, dp(64), 0, 0);
+        timerText.setLayoutParams(tlp);
+        root.addView(timerText);
+        if (recording) { updateTimerText(); ui.removeCallbacks(timerTick); ui.postDelayed(timerTick, 100); }
         if (cameraMode) {
-            timerText = new TextView(this);
-            timerText.setText("00.00");
-            timerText.setTextColor(Color.WHITE);
-            timerText.setTextSize(28);
-            timerText.setTypeface(Typeface.DEFAULT_BOLD);
-            timerText.setShadowLayer(6, 0, 2, Color.BLACK);
-            FrameLayout.LayoutParams tlp = new FrameLayout.LayoutParams(
-                    ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-            tlp.gravity = Gravity.TOP | Gravity.CENTER_HORIZONTAL;
-            tlp.setMargins(0, dp(64), 0, 0);
-            timerText.setLayoutParams(tlp);
-            root.addView(timerText);
             boolean landscape = getResources().getDisplayMetrics().widthPixels
                     > getResources().getDisplayMetrics().heightPixels;
             LinearLayout controls = new LinearLayout(this);
@@ -1323,16 +1386,22 @@ public class MainActivity extends Activity {
             controls.setGravity(Gravity.CENTER);
             controls.setAlpha(0.7f);
             Button toggle = smallButton(photoMode ? "\uD83D\uDCF7" : "\uD83C\uDFA5", null);
-            toggle.setOnClickListener(v -> {
-                photoMode = !photoMode;
-                toggle.setText(photoMode ? "\uD83D\uDCF7" : "\uD83C\uDFA5");
-            });
             toggle.setTextSize(30);
+            // fixed size so switching emoji never relayouts the controls
+            toggle.setLayoutParams(new LinearLayout.LayoutParams(dp(72), dp(72)));
             Button capture = new Button(this);
             GradientDrawable cg = new GradientDrawable();
             cg.setShape(GradientDrawable.OVAL);
             cg.setColor(photoMode ? Color.GRAY : Color.RED);
             cg.setStroke(dp(5), Color.WHITE);
+            // In-place only: icon + capture colour. No rebuild, no camera
+            // restart, no model decode, no disk I/O on toggle.
+            toggle.setOnClickListener(v -> {
+                photoMode = !photoMode;
+                toggle.setText(photoMode ? "\uD83D\uDCF7" : "\uD83C\uDFA5");
+                cg.setColor(photoMode ? Color.GRAY : Color.RED);
+                capture.invalidate();
+            });
             capture.setBackground(cg);
             LinearLayout.LayoutParams capLp = new LinearLayout.LayoutParams(dp(84), dp(84));
             capLp.setMargins(dp(24), dp(24), dp(24), dp(24));
@@ -1700,8 +1769,10 @@ public class MainActivity extends Activity {
     int blinksUntilDouble = -1;
 
     void scheduleBlink() {
+        if (blinkScheduled) return;
+        blinkScheduled = true;
         long interval = 10_000 + random.nextInt(20_001);  // 10-30s
-        ui.postDelayed(this::doBlink, interval);
+        ui.postDelayed(() -> { blinkScheduled = false; doBlink(); }, interval);
     }
 
     void doBlink() {
@@ -1731,6 +1802,97 @@ public class MainActivity extends Activity {
         }, 250);
     }
 
+    // ---- Mic chooser (Settings > General, like camera chooser) ----
+    // Auto priority: USB mic > Device mic > Bluetooth. A manually chosen
+    // mic that disconnects falls back to that same priority order.
+    java.util.List<AudioDeviceInfo> micDevices() {
+        java.util.List<AudioDeviceInfo> out = new ArrayList<>();
+        try {
+            AudioManager am = (AudioManager) getSystemService(AUDIO_SERVICE);
+            for (AudioDeviceInfo d : am.getDevices(AudioManager.GET_DEVICES_INPUTS)) {
+                switch (d.getType()) {
+                    case AudioDeviceInfo.TYPE_BUILTIN_MIC:
+                    case AudioDeviceInfo.TYPE_USB_DEVICE:
+                    case AudioDeviceInfo.TYPE_USB_HEADSET:
+                    case AudioDeviceInfo.TYPE_USB_ACCESSORY:
+                    case AudioDeviceInfo.TYPE_BLUETOOTH_SCO:
+                    case AudioDeviceInfo.TYPE_BLE_HEADSET:
+                    case AudioDeviceInfo.TYPE_WIRED_HEADSET:
+                    case AudioDeviceInfo.TYPE_HDMI:
+                    case AudioDeviceInfo.TYPE_LINE_ANALOG:
+                    case AudioDeviceInfo.TYPE_LINE_DIGITAL:
+                    case AudioDeviceInfo.TYPE_DOCK:
+                        out.add(d); break;
+                    default: break;
+                }
+            }
+        } catch (Exception ignored) {}
+        out.sort((a, b) -> {
+            int c = Integer.compare(micPriority(a.getType()), micPriority(b.getType()));
+            return c != 0 ? c : micLabel(a).compareToIgnoreCase(micLabel(b));
+        });
+        return out;
+    }
+    int micPriority(int type) {
+        switch (type) {
+            case AudioDeviceInfo.TYPE_USB_DEVICE:
+            case AudioDeviceInfo.TYPE_USB_HEADSET:
+            case AudioDeviceInfo.TYPE_USB_ACCESSORY: return 0; // USB first
+            case AudioDeviceInfo.TYPE_BUILTIN_MIC: return 1;    // then device
+            case AudioDeviceInfo.TYPE_WIRED_HEADSET: return 2;
+            case AudioDeviceInfo.TYPE_BLUETOOTH_SCO:
+            case AudioDeviceInfo.TYPE_BLE_HEADSET: return 3;    // then Bluetooth
+            default: return 4;
+        }
+    }
+    String micTypeLabel(int type) {
+        switch (type) {
+            case AudioDeviceInfo.TYPE_USB_DEVICE:
+            case AudioDeviceInfo.TYPE_USB_HEADSET:
+            case AudioDeviceInfo.TYPE_USB_ACCESSORY: return "USB";
+            case AudioDeviceInfo.TYPE_BUILTIN_MIC: return "Device";
+            case AudioDeviceInfo.TYPE_WIRED_HEADSET: return "Wired";
+            case AudioDeviceInfo.TYPE_BLUETOOTH_SCO:
+            case AudioDeviceInfo.TYPE_BLE_HEADSET: return "Bluetooth";
+            case AudioDeviceInfo.TYPE_HDMI: return "HDMI";
+            case AudioDeviceInfo.TYPE_LINE_ANALOG:
+            case AudioDeviceInfo.TYPE_LINE_DIGITAL: return "Line-in";
+            case AudioDeviceInfo.TYPE_DOCK: return "Dock";
+            default: return "Mic";
+        }
+    }
+    String micKey(AudioDeviceInfo d) {
+        String addr = "";
+        try { addr = d.getAddress() == null ? "" : d.getAddress(); } catch (Exception ignored) {}
+        return d.getType() + "|" + d.getProductName() + "|" + addr;
+    }
+    String micLabel(AudioDeviceInfo d) {
+        String name = d.getProductName() == null ? "" : d.getProductName().toString().trim();
+        if (name.isEmpty()) name = micTypeLabel(d.getType()) + " mic";
+        return name + " (" + micTypeLabel(d.getType()) + ")";
+    }
+    // Chosen mic if still connected, else Auto by priority; null = system default.
+    AudioDeviceInfo preferredMic() {
+        java.util.List<AudioDeviceInfo> devs = micDevices();
+        if (chosenMicKey != null)
+            for (AudioDeviceInfo d : devs)
+                if (micKey(d).equals(chosenMicKey)) return d;
+        return devs.isEmpty() ? null : devs.get(0);
+    }
+    String micSettingLabel() {
+        if (chosenMicKey == null) return "Auto (USB > Device > Bluetooth)";
+        for (AudioDeviceInfo d : micDevices())
+            if (micKey(d).equals(chosenMicKey)) return micLabel(d);
+        return (chosenMicName == null ? "Chosen mic" : chosenMicName)
+                + " (not connected, using Auto)";
+    }
+    void applyPreferredMic(AudioRecord rec) {
+        try {
+            AudioDeviceInfo d = preferredMic();
+            if (d != null && rec != null) rec.setPreferredDevice(d);
+        } catch (Exception ignored) {}
+    }
+
     // Mic volume -> mouth open/closed (PRISM style threshold + hold)
     void startMic() {
         if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
@@ -1747,6 +1909,7 @@ public class MainActivity extends Activity {
                     Math.max(bufSize, rate / 5));
         } catch (Exception e) { return; }
         if (mic.getState() != AudioRecord.STATE_INITIALIZED) return;
+        applyPreferredMic(mic);
         micRunning = true;
         mic.startRecording();
         micThread = new Thread(() -> {
@@ -1886,12 +2049,16 @@ public class MainActivity extends Activity {
                             ui.post(this::refreshModelState);
                         }
                     });
+            internalRecorder.setPreferredDevice(preferredMic());
             internalRecorder.start(recordPfd);
             recording = true;
+            startTimer();
             if (recordButton != null) recordButton.setText("\u25a0 Stop");
             playSound(R.raw.beep);
             toast("Recording started");
         } catch (Throwable e) {
+            recording = false;
+            resetTimerText();
             toast("Saving failed");
             cleanupRecording(false);
             startMic();
@@ -1899,8 +2066,9 @@ public class MainActivity extends Activity {
     }
 
     void stopRecording() {
-        if (!recording) return;
+        if (!recording) { resetTimerText(); return; }
         recording = false;
+        resetTimerText();
         boolean ok = internalRecorder != null && internalRecorder.stop();
         internalRecorder = null;
         cleanupRecording(ok);
@@ -1955,7 +2123,7 @@ public class MainActivity extends Activity {
             Uri src = data.getData();
             new Thread(() -> {
                 try {
-                    Bitmap bmp = loadBitmap(src);
+                    Bitmap bmp = loadBitmapFull(src);
                     String stamp = new SimpleDateFormat("yyyyMMdd-HHmmss", Locale.US).format(new Date());
                     String name = "bg-" + stamp + ".png";
                     ContentValues v = new ContentValues();
@@ -2054,6 +2222,8 @@ public class MainActivity extends Activity {
             sb.append("active|").append(currentModel.name).append("|").append(e.name)
               .append("=").append(e.active ? 1 : 0).append("\n");
         sb.append("videoQuality=").append(videoQuality).append("\n");
+        sb.append("chosenMicKey=").append(chosenMicKey == null ? "" : chosenMicKey.replace("\n", " ")).append("\n");
+        sb.append("chosenMicName=").append(chosenMicName == null ? "" : chosenMicName.replace("\n", " ")).append("\n");
         sb.append("modelChangeSeconds=").append(modelChangeSeconds).append("\n");
         sb.append("lastModel=").append(currentModel == null ? "" : currentModel.name).append("\n");
         sb.append("lastScene=").append(prefs.getString("lastScene", "")).append("\n");
@@ -2098,6 +2268,8 @@ public class MainActivity extends Activity {
             if (kv.containsKey("hotkeyTimerMode")) hotkeyTimerMode = "1".equals(kv.get("hotkeyTimerMode"));
             if (kv.containsKey("hotkeyTimerSeconds")) hotkeyTimerSeconds = Integer.parseInt(kv.get("hotkeyTimerSeconds"));
             if (kv.containsKey("videoQuality")) videoQuality = Integer.parseInt(kv.get("videoQuality"));
+            if (kv.containsKey("chosenMicKey")) chosenMicKey = kv.get("chosenMicKey").isEmpty() ? null : kv.get("chosenMicKey");
+            if (kv.containsKey("chosenMicName")) chosenMicName = kv.get("chosenMicName").isEmpty() ? null : kv.get("chosenMicName");
             if (kv.containsKey("modelChangeSeconds")) modelChangeSeconds = Integer.parseInt(kv.get("modelChangeSeconds"));
             if (kv.containsKey("lastScene") && !kv.get("lastScene").isEmpty())
                 prefs.edit().putString("lastScene", kv.get("lastScene")).apply();
@@ -2164,6 +2336,8 @@ public class MainActivity extends Activity {
         videoQuality = prefs.getInt("videoQuality", 2);
         modelChangeSeconds = prefs.getInt("modelChangeSeconds", 5);
         frontCamera = prefs.getBoolean("frontCamera", false);
+        chosenMicKey = prefs.getString("chosenMicKey", null);
+        chosenMicName = prefs.getString("chosenMicName", null);
         recordDirUri = prefs.getString("recordDirUri", null);
         recordDirName = prefs.getString("recordDirName", null);
         bgImageOn = prefs.getBoolean("bgImageOn", false);
@@ -2208,6 +2382,8 @@ public class MainActivity extends Activity {
                 .putInt("videoQuality", videoQuality)
                 .putInt("modelChangeSeconds", modelChangeSeconds)
                 .putBoolean("frontCamera", frontCamera)
+                .putString("chosenMicKey", chosenMicKey)
+                .putString("chosenMicName", chosenMicName)
                 .putString("recordDirUri", recordDirUri)
                 .putString("recordDirName", recordDirName)
                 .putBoolean("bgImageOn", bgImageOn)
@@ -2218,16 +2394,23 @@ public class MainActivity extends Activity {
     }
 
     void startAnimLoop() {
+        if (animLoopRunning) return;  // one loop only; rebuilds used to stack loops
+        animLoopRunning = true;
         ui.postDelayed(new Runnable() {
             @Override public void run() {
-                if (modelView == null || !modelView.isAttachedToWindow()) return;
+                if (modelView == null || !modelView.isAttachedToWindow()
+                        || !"model".equals(screen)) { animLoopRunning = false; return; }
                 tickExpressions();
                 long nowMs = System.currentTimeMillis();
                 if (mouthOpen && animBounce && bounceContinuous
                         && nowMs - bounceStartMs > 450) bounceStartMs = nowMs;
                 if (mouthOpen && animPopping && poppingContinuous
                         && nowMs - popStartMs > 180) popStartMs = nowMs;
-                modelView.invalidate();
+                boolean animating = animBreathing || animFloat
+                        || (animBounce && nowMs - bounceStartMs < 450)
+                        || (animPopping && nowMs - popStartMs < 180)
+                        || modelView.editing;
+                if (animating) modelView.invalidate();
                 ui.postDelayed(this, 33);
             }
         }, 33);
@@ -3333,6 +3516,27 @@ public class MainActivity extends Activity {
                         }).show();
                 } catch (Exception e) { toast("No cameras found"); }
             }));
+            root.addView(bigButton("Mic: " + micSettingLabel(), v -> {
+                java.util.List<AudioDeviceInfo> devs = micDevices();
+                String[] labels = new String[devs.size() + 1];
+                labels[0] = "Auto (USB > Device > Bluetooth)"
+                        + (chosenMicKey == null ? "  \u2713" : "");
+                for (int i = 0; i < devs.size(); i++)
+                    labels[i + 1] = micLabel(devs.get(i))
+                            + (micKey(devs.get(i)).equals(chosenMicKey) ? "  \u2713" : "");
+                new AlertDialog.Builder(this).setTitle("Choose Mic")
+                    .setItems(labels, (d, w) -> {
+                        if (w == 0) { chosenMicKey = null; chosenMicName = null; }
+                        else {
+                            chosenMicKey = micKey(devs.get(w - 1));
+                            chosenMicName = micLabel(devs.get(w - 1));
+                        }
+                        saveSettings();
+                        if (micRunning && !recording) startMic();
+                        toast("Mic: " + micSettingLabel());
+                        showSettings(settingsTab);
+                    }).show();
+            }));
             root.addView(bigButton("Recording Location: " + (recordDirName == null
                     ? "DCIM/Orange Cat PNGtuber" : recordDirName), v -> {
                 Intent intent = new Intent(Intent.ACTION_OPEN_DOCUMENT_TREE);
@@ -3530,7 +3734,7 @@ public class MainActivity extends Activity {
             ensureGeometry();
             Bitmap b = bmps[state];
             float drawW = modelW(), drawH = modelH();
-            if (!prefs.getBoolean("autoResize", true)) {
+            if (!autoResizeCached) {
                 float fit = Math.min(getWidth() * 0.9f / b.getWidth(),
                         getHeight() * 0.9f / b.getHeight());
                 drawW = b.getWidth() * fit * scaleX;

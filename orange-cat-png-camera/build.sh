@@ -54,7 +54,7 @@ if [ ! -f toolchain/debug.keystore ]; then
     -validity 10000 -dname "CN=OrangeCatPng" >/dev/null 2>&1
 fi
 "$BT/apksigner" sign --ks toolchain/debug.keystore --ks-pass pass:android \
-  --key-pass pass:android --out Orange-Cat-PNG-Camera-0.28Stable.apk "$OUT/aligned.apk"
-"$BT/apksigner" verify --print-certs Orange-Cat-PNG-Camera-0.28Stable.apk | head -2
-"$BT/aapt2" dump badging Orange-Cat-PNG-Camera-0.28Stable.apk | head -3
-ls -la Orange-Cat-PNG-Camera-0.28Stable.apk
+  --key-pass pass:android --out Orange-Cat-PNG-Camera-0.33.apk "$OUT/aligned.apk"
+"$BT/apksigner" verify --print-certs Orange-Cat-PNG-Camera-0.33.apk | head -2
+"$BT/aapt2" dump badging Orange-Cat-PNG-Camera-0.33.apk | head -3
+ls -la Orange-Cat-PNG-Camera-0.33.apk

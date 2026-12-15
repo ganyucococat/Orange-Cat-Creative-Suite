@@ -1,6 +1,7 @@
 package com.orangecat.pngtuber;
 
 import android.graphics.Canvas;
+import android.media.AudioDeviceInfo;
 import android.media.AudioFormat;
 import android.media.AudioRecord;
 import android.media.MediaCodec;
@@ -28,6 +29,7 @@ public class InternalRecorder {
     private MediaMuxer muxer;
     private Surface inputSurface;
     private AudioRecord mic;
+    private AudioDeviceInfo preferredDevice;
     private volatile boolean running;
     private Thread videoThread, audioThread;
     private int videoTrack = -1, audioTrack = -1;
@@ -44,6 +46,8 @@ public class InternalRecorder {
         this.drawer = drawer;
         this.levelListener = level;
     }
+
+    public void setPreferredDevice(AudioDeviceInfo device) { preferredDevice = device; }
 
     public void start(ParcelFileDescriptor pfd) throws Exception {
         MediaFormat vf = MediaFormat.createVideoFormat(MediaFormat.MIMETYPE_VIDEO_AVC, width, height);
@@ -73,6 +77,8 @@ public class InternalRecorder {
         mic = new AudioRecord(MediaRecorder.AudioSource.MIC, 44100,
                 AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT,
                 Math.max(bufSize, 44100));
+        try { if (preferredDevice != null) mic.setPreferredDevice(preferredDevice); }
+        catch (Exception ignored) {}
         mic.startRecording();
 
         running = true;
