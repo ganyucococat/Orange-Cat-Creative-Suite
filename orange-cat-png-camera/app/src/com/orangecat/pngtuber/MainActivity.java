@@ -223,6 +223,7 @@ public class MainActivity extends Activity {
     Bitmap bgBitmap;
     float bgScale = 1f, bgOffX, bgOffY;
     static final int REQ_BG_PICK = 13, REQ_REC_DIR = 14, REQ_STILL = 15;
+    static final int REQ_IMPORT_ZIP = 16, REQ_RESTORE_ZIP = 17;
     long bounceStartMs;
 
     // ---- recording ----
@@ -649,7 +650,7 @@ public class MainActivity extends Activity {
         root.setOrientation(LinearLayout.VERTICAL);
         root.setGravity(Gravity.CENTER);
         root.setBackgroundColor(NAVY);
-        root.addView(title("OrangeCatPng\n0.28Stable"));
+        root.addView(title("Orange Cat PNG Camera\n0.37Stable"));
         root.addView(bigButton("PNGtuber Studio", v -> { cameraMode = false; snapshotMode = false; showModelMode(); }, true));
         root.addView(bigButton("PNGtuber Camera", v -> { cameraMode = true; snapshotMode = false; showModelMode(); }));
         root.addView(bigButton("Snapshot", v -> { cameraMode = true; snapshotMode = true; cameraOn = true; showModelMode(); }));
@@ -658,56 +659,167 @@ public class MainActivity extends Activity {
     }
 
     // ================= Model Set Up: gallery =================
+    // Model gallery: same format/layout as Broadcaster Model Editor -
+    // header, Make New + one Import button, 3-per-row cards, Open + menu.
+    // Export lives in the card menu and the Edit Model screen, not on top.
     void showSetupGallery() {
         screen = "gallery";
         loadModelsFromDcim();
         LinearLayout root = new LinearLayout(this);
         root.setOrientation(LinearLayout.VERTICAL);
         root.setBackgroundColor(NAVY);
-        root.addView(title("Model Set Up"));
-        root.addView(bigButton("Make New Model", v -> showEditor(null), true));
-
+        root.setPadding(dp(24), dp(16), dp(24), dp(16));
+        LinearLayout head = new LinearLayout(this);
+        head.setOrientation(LinearLayout.HORIZONTAL);
+        head.setGravity(Gravity.CENTER_VERTICAL);
+        Button back = smallButton("\u2190", v -> showHome());
+        head.addView(back, new LinearLayout.LayoutParams(dp(64), dp(50)));
+        TextView ht = new TextView(this);
+        ht.setText("Model Editor");
+        ht.setTextColor(ORANGE);
+        ht.setTypeface(Typeface.DEFAULT_BOLD);
+        ht.setTextSize(24);
+        ht.setPadding(dp(14), 0, 0, 0);
+        head.addView(ht);
+        root.addView(head);
+        LinearLayout br = new LinearLayout(this);
+        br.setOrientation(LinearLayout.HORIZONTAL);
+        Button make = new Button(this);
+        make.setText("+ Make New Model"); make.setAllCaps(false);
+        styleButton(make, true);
+        make.setOnClickListener(v -> showEditor(null));
+        LinearLayout.LayoutParams bp = new LinearLayout.LayoutParams(0, dp(56), 1);
+        bp.topMargin = dp(12); bp.rightMargin = dp(10);
+        br.addView(make, bp);
+        Button imp = new Button(this);
+        imp.setText("Import Model"); imp.setAllCaps(false);
+        styleButton(imp, true);
+        imp.setOnClickListener(v -> importModelPick());
+        LinearLayout.LayoutParams bp2 = new LinearLayout.LayoutParams(0, dp(56), 1);
+        bp2.topMargin = dp(12);
+        br.addView(imp, bp2);
+        root.addView(br);
+        TextView note = new TextView(this);
+        note.setText("Models save to DCIM/Orange Cat PNGtuber/Models");
+        note.setTextColor(SOFT);
+        note.setTextSize(13);
+        note.setPadding(0, dp(8), 0, dp(4));
+        root.addView(note);
+        ScrollView sv = new ScrollView(this);
+        LinearLayout grid = new LinearLayout(this);
+        grid.setOrientation(LinearLayout.VERTICAL);
+        sv.addView(grid);
         List<Model> list = new ArrayList<>(models.values());
-        GridView grid = new GridView(this);
-        grid.setNumColumns(2);
-        grid.setPadding(dp(16), dp(8), dp(16), dp(16));
-        grid.setHorizontalSpacing(dp(12));
-        grid.setVerticalSpacing(dp(12));
-        grid.setAdapter(new BaseAdapter() {
-            public int getCount() { return list.size(); }
-            public Object getItem(int i) { return list.get(i); }
-            public long getItemId(int i) { return i; }
-            public View getView(int i, View convert, ViewGroup parent) {
-                Model m = list.get(i);
-                ensureBitmaps(m);
-                LinearLayout cell = new LinearLayout(MainActivity.this);
-                cell.setOrientation(LinearLayout.VERTICAL);
-                cell.setBackgroundColor(PANEL);
-                cell.setPadding(dp(8), dp(8), dp(8), dp(8));
-                ImageView img = new ImageView(MainActivity.this);
-                img.setImageBitmap(m.bitmaps[0]);
-                img.setAdjustViewBounds(true);
-                img.setMaxHeight(dp(160));
-                img.setScaleType(ImageView.ScaleType.FIT_CENTER);
-                cell.addView(img);
-                TextView name = new TextView(MainActivity.this);
-                name.setText(m.name);
-                name.setGravity(Gravity.CENTER);
-                name.setTextSize(16);
-                name.setTextColor(Color.WHITE);
-                cell.addView(name);
-                return cell;
+        if (list.isEmpty()) {
+            TextView empty = new TextView(this);
+            empty.setText("No models yet. Make new, or import one.");
+            empty.setTextColor(SOFT); empty.setTextSize(15);
+            grid.addView(empty);
+        }
+        LinearLayout curRow = null; int colIdx = 0;
+        for (Model model : list) {
+            if (colIdx % 3 == 0) {
+                curRow = new LinearLayout(this);
+                curRow.setOrientation(LinearLayout.HORIZONTAL);
+                grid.addView(curRow);
             }
-        });
-        grid.setOnItemClickListener((p, v, i, id) -> showEditor(list.get(i)));
-        grid.setOnItemLongClickListener((p, v, i, id) -> {
-            confirmDelete(list.get(i));
-            return true;
-        });
-        root.addView(grid, new LinearLayout.LayoutParams(
+            LinearLayout card = new LinearLayout(this);
+            card.setOrientation(LinearLayout.VERTICAL);
+            GradientDrawable bg = new GradientDrawable();
+            bg.setColor(Color.rgb(38, 38, 44));
+            bg.setCornerRadius(dp(18));
+            bg.setStroke(dp(2), ORANGE);
+            card.setBackground(bg);
+            card.setPadding(dp(10), dp(10), dp(10), dp(10));
+            ImageView iv = new ImageView(this);
+            iv.setScaleType(ImageView.ScaleType.FIT_CENTER);
+            iv.setBackgroundColor(NAVY);
+            loadThumbAsync(iv, modelThumbUri(model));
+            card.addView(iv, new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, dp(150)));
+            TextView nm = new TextView(this);
+            nm.setText(model.name);
+            nm.setTextColor(Color.WHITE);
+            nm.setTypeface(Typeface.DEFAULT_BOLD);
+            nm.setTextSize(17);
+            nm.setPadding(0, dp(8), 0, 0);
+            card.addView(nm);
+            int expr = model.expressions == null ? 0 : model.expressions.size();
+            TextView sub = new TextView(this);
+            sub.setText("Main + " + expr + " expression" + (expr == 1 ? "" : "s"));
+            sub.setTextColor(SOFT); sub.setTextSize(13);
+            card.addView(sub);
+            LinearLayout btnRow = new LinearLayout(this);
+            btnRow.setOrientation(LinearLayout.HORIZONTAL);
+            Button open = new Button(this);
+            open.setText("Open"); open.setAllCaps(false); open.setTextSize(15);
+            styleButton(open, true);
+            open.setOnClickListener(v -> showEditor(model));
+            Button menu = new Button(this);
+            menu.setText("\u2630"); menu.setAllCaps(false); menu.setTextSize(15);
+            styleButton(menu, true);
+            menu.setOnClickListener(v -> modelCardMenu(model));
+            LinearLayout.LayoutParams op = new LinearLayout.LayoutParams(0, dp(48), 1);
+            op.rightMargin = dp(8); op.topMargin = dp(8);
+            LinearLayout.LayoutParams mp = new LinearLayout.LayoutParams(0, dp(48), 1);
+            mp.topMargin = dp(8);
+            btnRow.addView(open, op); btnRow.addView(menu, mp);
+            card.addView(btnRow);
+            card.setOnClickListener(v -> showEditor(model));
+            card.setOnLongClickListener(v -> { modelCardMenu(model); return true; });
+            LinearLayout.LayoutParams cp = new LinearLayout.LayoutParams(0,
+                    ViewGroup.LayoutParams.WRAP_CONTENT, 1);
+            cp.setMargins(dp(6), dp(6), dp(6), dp(6));
+            curRow.addView(card, cp); colIdx++;
+        }
+        if (curRow != null) while (colIdx % 3 != 0) {
+            View sp = new View(this);
+            LinearLayout.LayoutParams sp2 = new LinearLayout.LayoutParams(0, dp(10), 1);
+            sp2.setMargins(dp(6), dp(6), dp(6), dp(6));
+            curRow.addView(sp, sp2); colIdx++;
+        }
+        root.addView(sv, new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, 0, 1));
-        root.addView(bigButton("Back", v -> showHome()));
         setContentView(root);
+    }
+
+    // Same hamburger popup as Broadcaster: Edit / Duplicate / Export / Delete
+    void modelCardMenu(Model model) {
+        new AlertDialog.Builder(this).setTitle(model.name)
+                .setItems(new String[]{"Edit", "Duplicate", "Export (zip)", "Delete"},
+                        (d, w) -> {
+                            if (w == 0) showEditor(model);
+                            else if (w == 1) duplicateModel(model);
+                            else if (w == 2) exportModelRun(model.name);
+                            else confirmDelete(model);
+                        }).show();
+    }
+
+    Uri modelThumbUri(Model m) {
+        if (m == null || m.stateUris == null) return null;
+        for (Uri u : m.stateUris) if (u != null) return u;
+        return null;
+    }
+
+    // Downsampled async thumbnails with cache - decoding full model PNGs
+    // on the UI thread in grid cells caused the Select Model lag.
+    final Map<String, Bitmap> thumbCache = new LinkedHashMap<>();
+    void loadThumbAsync(ImageView iv, Uri uri) {
+        if (uri == null) { iv.setImageBitmap(null); return; }
+        String key = uri.toString();
+        iv.setTag(key);
+        Bitmap cached;
+        synchronized (thumbCache) { cached = thumbCache.get(key); }
+        if (cached != null) { iv.setImageBitmap(cached); return; }
+        iv.setImageBitmap(null);
+        new Thread(() -> {
+            Bitmap b = loadBitmap(uri, 384);
+            if (b != null) synchronized (thumbCache) {
+                if (thumbCache.size() > 120) thumbCache.clear();
+                thumbCache.put(key, b);
+            }
+            ui.post(() -> { if (key.equals(iv.getTag()) && b != null) iv.setImageBitmap(b); });
+        }).start();
     }
 
     // ================= Model Set Up: editor (PRISM style slots) =================
@@ -892,6 +1004,17 @@ public class MainActivity extends Activity {
             buildEditor(editingExisting);
         }, true));
         if (existing != null) {
+            root.addView(bigButton("Export Model (zip)", v -> {
+                if (editorDirty) {
+                    new AlertDialog.Builder(this)
+                            .setTitle("Unsaved changes")
+                            .setMessage("Export uses the saved model in DCIM. "
+                                    + "Save first to include your changes, or export "
+                                    + "the saved version now?")
+                            .setPositiveButton("Export saved", (d, w) -> exportModelRun(existing.name))
+                            .setNegativeButton("Cancel", null).show();
+                } else exportModelRun(existing.name);
+            }));
             root.addView(bigButton("Delete Model", v -> confirmDelete(existing)));
             root.addView(bigButton("Duplicate Model", v -> duplicateModel(existing)));
         }
@@ -1696,34 +1819,130 @@ public class MainActivity extends Activity {
         try { startActivity(i); } catch (Exception e) { toast("No gallery app"); }
     }
 
-    void showSelectModel() {
-        loadModelsFromDcim();
-        List<Model> list = new ArrayList<>(models.values());
-        if (list.isEmpty() && !snapshotMode) { toast("No models yet \u2014 make one in Model Set Up"); return; }
+    // Select Model: 2 tabs - Models / Images (still images gallery).
+    // Every added still is copied into DCIM/Orange Cat PNGtuber/Stills so
+    // it stays in the Images tab; tap one to use it as the still.
+    int selectTab = 0;
+    AlertDialog selectDialog;
+    LinearLayout selectRoot;
+    List<Model> selectModels = new ArrayList<>();
+    List<Uri> selectStills = new ArrayList<>();
+    List<String> selectStillNames = new ArrayList<>();
+    boolean selectLoaded = false;
+    void showSelectModel() { showSelectModel(selectTab); }
+    void showSelectModel(int tab) {
+        selectTab = tab;
+        if (selectDialog != null && selectDialog.isShowing()) {
+            renderSelect(tab);
+            return;
+        }
+        selectLoaded = false;
+        selectRoot = new LinearLayout(this);
+        selectRoot.setOrientation(LinearLayout.VERTICAL);
+        selectRoot.setBackgroundColor(NAVY);
+        selectDialog = new AlertDialog.Builder(this)
+                .setTitle("Select Model")
+                .setView(selectRoot)
+                .setNegativeButton("Cancel", null)
+                .create();
+        selectDialog.setOnDismissListener(d -> selectDialog = null);
+        selectDialog.show();
+        renderSelect(tab);
+        // MediaStore queries off the UI thread (was part of the lag).
+        new Thread(() -> {
+            loadModelsFromDcim();
+            List<Model> ms = new ArrayList<>(models.values());
+            List<Uri> st = new ArrayList<>();
+            List<String> sn = new ArrayList<>();
+            loadStillsWithNames(st, sn);
+            ui.post(() -> {
+                selectModels = ms; selectStills = st; selectStillNames = sn;
+                selectLoaded = true;
+                if (selectDialog != null && selectDialog.isShowing())
+                    renderSelect(selectTab);
+            });
+        }).start();
+    }
+    // Rebuilds the SAME dialog's content - tab switches never stack dialogs.
+    void renderSelect(int tab) {
+        selectTab = tab;
+        if (selectRoot == null) return;
+        selectRoot.removeAllViews();
+        LinearLayout tabs = new LinearLayout(this);
+        tabs.setOrientation(LinearLayout.HORIZONTAL);
+        tabs.setPadding(dp(16), dp(12), dp(16), dp(4));
+        String[] tabNames = {"Models", "Images"};
+        for (int i = 0; i < 2; i++) {
+            final int t = i;
+            Button b = new Button(this);
+            b.setText(tabNames[i]);
+            b.setAllCaps(false);
+            styleButton(b, i == tab);
+            b.setOnClickListener(v -> renderSelect(t));
+            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(0, dp(56), 1);
+            lp.setMargins(dp(6), 0, dp(6), 0);
+            b.setLayoutParams(lp);
+            tabs.addView(b);
+        }
+        selectRoot.addView(tabs);
+        if (!selectLoaded) {
+            TextView loading = new TextView(this);
+            loading.setText("Loading...");
+            loading.setTextColor(Color.WHITE);
+            loading.setGravity(Gravity.CENTER);
+            loading.setPadding(dp(24), dp(32), dp(24), dp(32));
+            selectRoot.addView(loading);
+            return;
+        }
+        final List<Model> list = selectModels;
+        final List<Uri> stills = selectStills;
+        final List<String> stillNames = selectStillNames;
+        if (tab == 1) {
+            selectRoot.addView(bigButton("+ Add Image", v -> {
+                if (selectDialog != null) selectDialog.dismiss();
+                Intent it = new Intent(Intent.ACTION_OPEN_DOCUMENT);
+                it.setType("image/*"); it.addCategory(Intent.CATEGORY_OPENABLE);
+                startActivityForResult(it, REQ_STILL);
+            }, true));
+            if (stills.isEmpty()) {
+                TextView empty = new TextView(this);
+                empty.setText("No still images yet. Add one and it will stay here.");
+                empty.setTextColor(Color.WHITE);
+                empty.setGravity(Gravity.CENTER);
+                empty.setPadding(dp(24), dp(24), dp(24), dp(24));
+                selectRoot.addView(empty);
+            }
+        } else if (list.isEmpty()) {
+            TextView empty = new TextView(this);
+            empty.setText("No models yet - make one in Edit Model, "
+                    + "or use the Images tab for a still image.");
+            empty.setTextColor(Color.WHITE);
+            empty.setGravity(Gravity.CENTER);
+            empty.setPadding(dp(24), dp(24), dp(24), dp(24));
+            selectRoot.addView(empty);
+        }
         GridView grid = new GridView(this);
-        grid.setNumColumns(2);
-        grid.setPadding(dp(16), dp(16), dp(16), dp(16));
+        grid.setNumColumns(3);
+        grid.setPadding(dp(16), dp(8), dp(16), dp(16));
         grid.setHorizontalSpacing(dp(12));
         grid.setVerticalSpacing(dp(12));
         grid.setAdapter(new BaseAdapter() {
-            public int getCount() { return list.size(); }
-            public Object getItem(int i) { return list.get(i); }
+            public int getCount() { return tab == 1 ? stills.size() : list.size(); }
+            public Object getItem(int i) { return i; }
             public long getItemId(int i) { return i; }
             public View getView(int i, View convert, ViewGroup parent) {
-                Model m = list.get(i);
-                ensureBitmaps(m);
                 LinearLayout cell = new LinearLayout(MainActivity.this);
                 cell.setOrientation(LinearLayout.VERTICAL);
                 cell.setBackgroundColor(PANEL);
                 cell.setPadding(dp(8), dp(8), dp(8), dp(8));
                 ImageView img = new ImageView(MainActivity.this);
-                img.setImageBitmap(m.bitmaps[0]);
-                img.setAdjustViewBounds(true);
-                img.setMaxHeight(dp(160));
                 img.setScaleType(ImageView.ScaleType.FIT_CENTER);
-                cell.addView(img);
+                loadThumbAsync(img, tab == 1 ? stills.get(i)
+                        : modelThumbUri(list.get(i)));
+                cell.addView(img, new LinearLayout.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT, dp(150)));
                 TextView name = new TextView(MainActivity.this);
-                name.setText(m.name);
+                name.setText(tab == 1 ? stillNames.get(i) : list.get(i).name);
                 name.setGravity(Gravity.CENTER);
                 name.setTextSize(16);
                 name.setTextColor(Color.WHITE);
@@ -1731,21 +1950,301 @@ public class MainActivity extends Activity {
                 return cell;
             }
         });
-        AlertDialog dialog = new AlertDialog.Builder(this)
-                .setTitle("Select Model")
-                .setView(grid)
-                .setNegativeButton("Cancel", null)
-                .setNeutralButton("Add Still Image", (d, w) -> {
-                    Intent it = new Intent(Intent.ACTION_OPEN_DOCUMENT);
-                    it.setType("image/*"); it.addCategory(Intent.CATEGORY_OPENABLE);
-                    startActivityForResult(it, REQ_STILL);
-                })
-                .create();
+        int gridH = Math.max(dp(300),
+                getResources().getDisplayMetrics().heightPixels * 55 / 100);
+        selectRoot.addView(grid, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, gridH));
         grid.setOnItemClickListener((p, v, i, id) -> {
-            selectModel(list.get(i));
-            dialog.dismiss();
+            if (tab == 1) applyStill(stills.get(i));
+            else selectModel(list.get(i));
+            if (selectDialog != null) selectDialog.dismiss();
         });
-        dialog.show();
+        if (tab == 1) grid.setOnItemLongClickListener((p, v, i, id) -> {
+            new AlertDialog.Builder(this)
+                    .setTitle("Delete still image?")
+                    .setMessage(stillNames.get(i))
+                    .setPositiveButton("Delete", (d, w) -> {
+                        Uri dead = stills.get(i);
+                        stills.remove(i); stillNames.remove(i);
+                        renderSelect(1);
+                        new Thread(() -> {
+                            try { getContentResolver().delete(dead, null, null); }
+                            catch (Exception ignored) {}
+                        }).start();
+                    })
+                    .setNegativeButton("Cancel", null).show();
+            return true;
+        });
+    }
+
+    void loadStillsWithNames(List<Uri> uris, List<String> names) {
+        try (Cursor c = getContentResolver().query(
+                MediaStore.Images.Media.EXTERNAL_CONTENT_URI,
+                new String[]{MediaStore.Images.Media._ID,
+                        MediaStore.Images.Media.DISPLAY_NAME},
+                MediaStore.Images.Media.RELATIVE_PATH + " LIKE ?",
+                new String[]{DCIM_ROOT + "/Stills/%"},
+                MediaStore.Images.Media.DATE_ADDED + " DESC")) {
+            if (c != null) while (c.moveToNext()) {
+                uris.add(Uri.withAppendedPath(
+                        MediaStore.Images.Media.EXTERNAL_CONTENT_URI,
+                        String.valueOf(c.getLong(0))));
+                String n = c.getString(1);
+                names.add(n == null ? "Image" : n);
+            }
+        } catch (Exception ignored) {}
+    }
+
+    String displayName(Uri uri) {
+        try (Cursor c = getContentResolver().query(uri,
+                new String[]{android.provider.OpenableColumns.DISPLAY_NAME},
+                null, null, null)) {
+            if (c != null && c.moveToFirst() && c.getString(0) != null)
+                return c.getString(0);
+        } catch (Exception ignored) {}
+        String seg = uri.getLastPathSegment();
+        return seg == null ? "Image" : seg;
+    }
+
+    List<Uri> loadStills() {
+        List<Uri> out = new ArrayList<>();
+        try (Cursor c = getContentResolver().query(
+                MediaStore.Images.Media.EXTERNAL_CONTENT_URI,
+                new String[]{MediaStore.Images.Media._ID},
+                MediaStore.Images.Media.RELATIVE_PATH + " LIKE ?",
+                new String[]{DCIM_ROOT + "/Stills/%"},
+                MediaStore.Images.Media.DATE_ADDED + " DESC")) {
+            if (c != null) while (c.moveToNext())
+                out.add(Uri.withAppendedPath(
+                        MediaStore.Images.Media.EXTERNAL_CONTENT_URI,
+                        String.valueOf(c.getLong(0))));
+        } catch (Exception ignored) {}
+        return out;
+    }
+
+    // Use a still image in place of the model (all 4 states).
+    void applyStill(Uri uri) {
+        Bitmap bmp = loadBitmap(uri);
+        if (bmp == null) { toast("Could not load image"); return; }
+        prefs.edit().putString("snapshotStillUri", uri.toString()).apply();
+        stillBitmap = bmp;
+        if (currentModel == null) {
+            currentModel = new Model();
+            currentModel.name = "Still Image";
+            models.put(currentModel.name, currentModel);
+        }
+        ensureBitmaps(currentModel);
+        for (int i = 0; i < 4; i++) currentModel.bitmaps[i] = bmp;
+        if (modelView != null) modelView.setModel(currentModel);
+        toast("Still image loaded");
+    }
+
+    // Copy a picked still into the persistent Stills gallery, then use it.
+    void addStillFromPick(Uri src) {
+        new Thread(() -> {
+            Uri saved = null;
+            try {
+                String name = displayName(src);
+                if (!name.contains(".")) name = name + ".png";
+                String mime = getContentResolver().getType(src);
+                if (mime == null) mime = "image/png";
+                ContentValues v = new ContentValues();
+                v.put(MediaStore.Images.Media.DISPLAY_NAME, name);
+                v.put(MediaStore.Images.Media.MIME_TYPE, mime);
+                v.put(MediaStore.Images.Media.RELATIVE_PATH, DCIM_ROOT + "/Stills");
+                if (Build.VERSION.SDK_INT >= 29)
+                    v.put(MediaStore.Images.Media.IS_PENDING, 1);
+                saved = getContentResolver().insert(
+                        MediaStore.Images.Media.EXTERNAL_CONTENT_URI, v);
+                if (saved != null) {
+                    try (InputStream in = getContentResolver().openInputStream(src);
+                         OutputStream out = getContentResolver().openOutputStream(saved)) {
+                        byte[] buf = new byte[65536]; int n;
+                        while (in != null && (n = in.read(buf)) > 0) out.write(buf, 0, n);
+                    }
+                    if (Build.VERSION.SDK_INT >= 29) {
+                        ContentValues done = new ContentValues();
+                        done.put(MediaStore.Images.Media.IS_PENDING, 0);
+                        getContentResolver().update(saved, done, null, null);
+                    }
+                }
+            } catch (Exception ignored) { saved = null; }
+            final Uri use = saved != null ? saved : src;
+            ui.post(() -> applyStill(use));
+        }).start();
+    }
+
+    // ---- Backup / export / import (0.34) ----
+    AlertDialog backupProgress(String msg) {
+        AlertDialog d = new AlertDialog.Builder(this)
+                .setTitle("Please wait").setMessage(msg).setCancelable(false).create();
+        d.show();
+        return d;
+    }
+    void backupResult(Backup.Result r) {
+        new AlertDialog.Builder(this).setTitle(r.title).setMessage(r.message)
+                .setPositiveButton("OK", null).show();
+    }
+    void backupNow() {
+        if (recording) { toast("Stop recording before backup"); return; }
+        saveSettings();
+        AlertDialog prog = backupProgress("Backing up models, settings, backgrounds and stills...");
+        new Thread(() -> {
+            Backup.Result r = Backup.exportBackup(this);
+            ui.post(() -> { prog.dismiss(); backupResult(r); });
+        }).start();
+    }
+    void exportModelPick() {
+        loadModelsFromDcim();
+        List<Model> list = new ArrayList<>(models.values());
+        if (list.isEmpty()) { toast("No models to export"); return; }
+        String[] names = new String[list.size()];
+        for (int i = 0; i < list.size(); i++) names[i] = list.get(i).name;
+        new AlertDialog.Builder(this).setTitle("Export model")
+                .setItems(names, (d, w) -> exportModelRun(names[w])).show();
+    }
+    void exportModelRun(String name) {
+        AlertDialog prog = backupProgress("Exporting " + name + "...");
+        new Thread(() -> {
+            Backup.Result r = Backup.exportModel(this, name);
+            ui.post(() -> { prog.dismiss(); backupResult(r); });
+        }).start();
+    }
+    void importModelPick() { zipPick(false); }
+    void restorePick() { zipPick(true); }
+    void zipPick(boolean restore) {
+        AlertDialog prog = backupProgress("Looking in Documents/Orange Cat Back Ups...");
+        new Thread(() -> {
+            ArrayList<Backup.BackupFile> files = Backup.listBackups(this);
+            ui.post(() -> {
+                prog.dismiss();
+                String[] labels = new String[files.size() + 1];
+                for (int i = 0; i < files.size(); i++)
+                    labels[i] = files.get(i).name
+                            + (files.get(i).size > 0
+                               ? "  -  " + Backup.humanSize(files.get(i).size) : "");
+                labels[files.size()] = "Pick zip file...";
+                new AlertDialog.Builder(this)
+                        .setTitle(restore ? "Restore from backup" : "Import model")
+                        .setMessage(files.isEmpty()
+                                ? "No zip found in Documents/Orange Cat Back Ups yet. "
+                                  + "Pick the zip file instead (e.g. exported "
+                                  + "from Orange Cat Broadcaster)."
+                                : null)
+                        .setItems(labels, (d, w) -> {
+                            if (w == files.size()) {
+                                Intent it = new Intent(Intent.ACTION_OPEN_DOCUMENT);
+                                it.setType("*/*");
+                                it.putExtra(Intent.EXTRA_MIME_TYPES, new String[]{
+                                        "application/zip",
+                                        "application/x-zip-compressed",
+                                        "application/octet-stream"});
+                                it.addCategory(Intent.CATEGORY_OPENABLE);
+                                startActivityForResult(it,
+                                        restore ? REQ_RESTORE_ZIP : REQ_IMPORT_ZIP);
+                            } else {
+                                Backup.BackupFile b = files.get(w);
+                                confirmZip(restore, b.uri, b.name);
+                            }
+                        }).show();
+            });
+        }).start();
+    }
+    interface ChosenNames { void done(LinkedHashMap<String, String> chosen); }
+    // Rename popup on every import (Cat): original name prefilled, editable.
+    void renameImportPopup(java.util.List<String> originals, int idx,
+            LinkedHashMap<String, String> chosen, ChosenNames done) {
+        if (idx >= originals.size()) { done.done(chosen); return; }
+        String original = originals.get(idx);
+        EditText field = new EditText(this);
+        field.setText(original); field.setSingleLine(true);
+        field.setSelectAllOnFocus(true);
+        loadModelsFromDcim();
+        boolean clash = models.containsKey(original);
+        new AlertDialog.Builder(this).setTitle("Import model")
+                .setMessage("Name for the imported model:"
+                        + (clash ? "\n\n\"" + original + "\" already exists here. "
+                                + "Keeping this name imports it as \"" + original
+                                + " (2)\" instead." : ""))
+                .setView(field)
+                .setPositiveButton("Import", (d, w) -> {
+                    String name = field.getText().toString().trim();
+                    chosen.put(original, name.isEmpty() ? original : name);
+                    renameImportPopup(originals, idx + 1, chosen, done);
+                })
+                .setNegativeButton("Cancel", (d, w) -> toast("Import cancelled"))
+                .show();
+        field.requestFocus();
+    }
+    void confirmZip(boolean restore, Uri uri, String name) {
+        if (restore) {
+            new AlertDialog.Builder(this)
+                    .setTitle("Restore backup?")
+                    .setMessage("Restore " + name + "?\n\nThis overwrites same-name "
+                            + "models, backgrounds, stills and settings.")
+                    .setPositiveButton("Restore", (d, w) -> runZip(true, uri, name, null))
+                    .setNegativeButton("Cancel", null).show();
+            return;
+        }
+        AlertDialog prog = backupProgress("Reading " + name + "...");
+        new Thread(() -> {
+            ArrayList<String> found; String error = null;
+            try { found = Backup.peekModelNames(this, uri, name); }
+            catch (Exception e) { found = new ArrayList<>();
+                error = e.getClass().getSimpleName()
+                        + (e.getMessage() == null ? "" : " - " + e.getMessage()); }
+            final String err = error; final ArrayList<String> foundModels = found;
+            ui.post(() -> {
+                prog.dismiss();
+                if (foundModels.isEmpty()) {
+                    new AlertDialog.Builder(this).setTitle("Import failed")
+                            .setMessage(err != null ? name + ": " + err
+                                    : name + " has no models/ entries - not an "
+                                    + "Orange Cat model or backup zip.")
+                            .setPositiveButton("OK", null).show();
+                    return;
+                }
+                renameImportPopup(foundModels, 0, new LinkedHashMap<>(),
+                        chosen -> runZip(false, uri, name, chosen));
+            });
+        }).start();
+    }
+    void runZip(boolean restore, Uri uri, String name,
+            LinkedHashMap<String, String> chosen) {
+        AlertDialog prog = backupProgress(
+                (restore ? "Restoring " : "Importing ") + name + "...");
+        new Thread(() -> {
+            Backup.Result r = restore ? Backup.restoreBackup(this, uri, name)
+                    : Backup.importModels(this, uri, name, chosen);
+            ui.post(() -> {
+                prog.dismiss();
+                if (r.ok) {
+                    if (!restore && r.importedNames != null
+                            && !r.importedNames.isEmpty()) {
+                        // Deleted models are only hidden; an import under
+                        // that name must become visible again.
+                        java.util.Set<String> hidden = readHiddenModels();
+                        if (hidden.removeAll(r.importedNames)) {
+                            writeHiddenModels(hidden);
+                            prefs.edit().putStringSet("hiddenModels",
+                                    new java.util.HashSet<>(hidden)).commit();
+                        }
+                    }
+                    loadModelsFromDcim();
+                    if (restore) {
+                        loadSettingsFromDcim();
+                        if (currentModel != null
+                                && models.containsKey(currentModel.name)) {
+                            currentModel = models.get(currentModel.name);
+                            ensureBitmaps(currentModel);
+                            if (modelView != null) modelView.setModel(currentModel);
+                        }
+                    }
+                    if ("gallery".equals(screen)) showSetupGallery();
+                }
+                backupResult(r);
+            });
+        }).start();
     }
 
     int currentState() {
@@ -2147,15 +2646,12 @@ public class MainActivity extends Activity {
         } else if (req == REQ_STILL && result == RESULT_OK && data != null && data.getData() != null) {
             try { getContentResolver().takePersistableUriPermission(data.getData(),
                     Intent.FLAG_GRANT_READ_URI_PERMISSION); } catch (Exception ignored) {}
-            prefs.edit().putString("snapshotStillUri", data.getData().toString()).apply();
-            stillBitmap = loadBitmap(data.getData());
-            if (stillBitmap != null) {
-                if (currentModel == null) { currentModel = new Model(); currentModel.name = "Still Image"; models.put(currentModel.name, currentModel); }
-                ensureBitmaps(currentModel);
-                for (int i = 0; i < 4; i++) currentModel.bitmaps[i] = stillBitmap;
-                if (modelView != null) modelView.setModel(currentModel);
-                toast("Still image loaded");
-            }
+            addStillFromPick(data.getData());
+        } else if ((req == REQ_IMPORT_ZIP || req == REQ_RESTORE_ZIP)
+                && result == RESULT_OK && data != null && data.getData() != null) {
+            try { getContentResolver().takePersistableUriPermission(data.getData(),
+                    Intent.FLAG_GRANT_READ_URI_PERMISSION); } catch (Exception ignored) {}
+            confirmZip(req == REQ_RESTORE_ZIP, data.getData(), displayName(data.getData()));
         } else if (req == REQ_PICK && result == RESULT_OK && data != null && data.getData() != null) {
             Uri uri = data.getData();
             try {
@@ -3547,6 +4043,22 @@ public class MainActivity extends Activity {
                     recordDirUri = null; recordDirName = null;
                     saveSettings(); showSettings(0);
                 }));
+            TextView bkLabel = new TextView(this);
+            bkLabel.setText("Backup / Restore");
+            bkLabel.setTextColor(ORANGE);
+            bkLabel.setTypeface(Typeface.DEFAULT_BOLD);
+            bkLabel.setTextSize(19);
+            bkLabel.setPadding(dp(32), dp(20), dp(32), dp(8));
+            root.addView(bkLabel);
+            TextView bkNote = new TextView(this);
+            bkNote.setText("Single zip in Documents/Orange Cat Back Ups. "
+                    + "Model exports import into Orange Cat Broadcaster too.");
+            bkNote.setTextColor(Color.WHITE);
+            bkNote.setTextSize(14);
+            bkNote.setPadding(dp(32), 0, dp(32), dp(8));
+            root.addView(bkNote);
+            root.addView(bigButton("Backup Now", v -> backupNow()));
+            root.addView(bigButton("Restore from Backup", v -> restorePick()));
         } else if (tab == 3) {
             addSceneSettings(root);
         } else if (tab == 2) {
