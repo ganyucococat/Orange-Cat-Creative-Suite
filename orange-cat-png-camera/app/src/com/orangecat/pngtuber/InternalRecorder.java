@@ -10,6 +10,7 @@ import android.media.MediaFormat;
 import android.media.MediaMuxer;
 import android.media.MediaRecorder;
 import android.os.ParcelFileDescriptor;
+import android.os.Process;
 import android.view.Surface;
 
 import java.nio.ByteBuffer;
@@ -22,7 +23,7 @@ public class InternalRecorder {
     public interface FrameDrawer { void draw(Canvas canvas, int width, int height); }
     public interface LevelListener { void onLevel(double rms, short[] pcm, int count); }
 
-    private final int width, height;
+    private final int width, height, quality;
     private final FrameDrawer drawer;
     private final LevelListener levelListener;
     private MediaCodec videoCodec, audioCodec;
@@ -40,24 +41,93 @@ public class InternalRecorder {
     private long lastVideoPts = -1, lastAudioPts = -1;
 
     public InternalRecorder(int width, int height, FrameDrawer drawer, LevelListener level) {
+        this(width, height, 2, drawer, level);
+    }
+
+    public InternalRecorder(int width, int height, int quality,
+                            FrameDrawer drawer, LevelListener level) {
         // encoders want even dimensions
         this.width = width % 2 == 0 ? width : width - 1;
         this.height = height % 2 == 0 ? height : height - 1;
+        this.quality = quality;
         this.drawer = drawer;
         this.levelListener = level;
+    }
+
+    // 0.39 capped every recording at 16Mbps with a keyframe every second:
+    // at 2880x1800/30fps that is ~0.10 bits/pixel, so High looked soft and
+    // keyframe spikes stole bits from the frames between. Scale bitrate
+    // with pixel count (High ~0.22 bits/pixel/frame), clamp to what the
+    // device encoder actually supports, and use High profile when offered.
+    private MediaFormat videoFormat(MediaCodec codec) {
+        MediaFormat vf = MediaFormat.createVideoFormat(
+                MediaFormat.MIMETYPE_VIDEO_AVC, width, height);
+        vf.setInteger(MediaFormat.KEY_COLOR_FORMAT,
+                MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface);
+        double bitsPerPixel = quality == 0 ? 0.16 : quality == 1 ? 0.19 : 0.22;
+        long bitRate = Math.round((double) width * height * 30 * bitsPerPixel);
+        bitRate = Math.max(2_000_000L, Math.min(50_000_000L, bitRate));
+        try {
+            MediaCodecInfo.CodecCapabilities caps = codec.getCodecInfo()
+                    .getCapabilitiesForType(MediaFormat.MIMETYPE_VIDEO_AVC);
+            MediaCodecInfo.VideoCapabilities vc = caps.getVideoCapabilities();
+            if (vc != null) {
+                android.util.Range<Integer> range = vc.getBitrateRange();
+                bitRate = Math.max(range.getLower(),
+                        Math.min(range.getUpper(), bitRate));
+            }
+            MediaCodecInfo.EncoderCapabilities ec = caps.getEncoderCapabilities();
+            if (ec != null && ec.isBitrateModeSupported(
+                    MediaCodecInfo.EncoderCapabilities.BITRATE_MODE_VBR))
+                vf.setInteger(MediaFormat.KEY_BITRATE_MODE,
+                        MediaCodecInfo.EncoderCapabilities.BITRATE_MODE_VBR);
+            int bestLevel = -1;
+            if (caps.profileLevels != null)
+                for (MediaCodecInfo.CodecProfileLevel pl : caps.profileLevels)
+                    if (pl.profile == MediaCodecInfo.CodecProfileLevel.AVCProfileHigh)
+                        bestLevel = Math.max(bestLevel, pl.level);
+            if (bestLevel > 0) {
+                vf.setInteger(MediaFormat.KEY_PROFILE,
+                        MediaCodecInfo.CodecProfileLevel.AVCProfileHigh);
+                // Smallest level covering this frame size/rate, capped by
+                // the best the encoder offers.
+                long mbPerFrame = ((width + 15L) / 16) * ((height + 15L) / 16);
+                int need = mbPerFrame * 30 <= 245760 ? MediaCodecInfo.CodecProfileLevel.AVCLevel41
+                        : mbPerFrame * 30 <= 522240 ? MediaCodecInfo.CodecProfileLevel.AVCLevel5
+                        : MediaCodecInfo.CodecProfileLevel.AVCLevel51;
+                vf.setInteger(MediaFormat.KEY_LEVEL, Math.min(need, bestLevel));
+            }
+        } catch (Exception ignored) {}
+        vf.setInteger(MediaFormat.KEY_BIT_RATE, (int) bitRate);
+        vf.setInteger(MediaFormat.KEY_FRAME_RATE, 30);
+        vf.setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, 2);
+        vf.setInteger(MediaFormat.KEY_MAX_B_FRAMES, 0);
+        // If a composite frame is ever late, repeat the previous frame on
+        // schedule instead of leaving a timing gap in the stream.
+        vf.setLong(MediaFormat.KEY_REPEAT_PREVIOUS_FRAME_AFTER, 33_333L);
+        return vf;
     }
 
     public void setPreferredDevice(AudioDeviceInfo device) { preferredDevice = device; }
 
     public void start(ParcelFileDescriptor pfd) throws Exception {
-        MediaFormat vf = MediaFormat.createVideoFormat(MediaFormat.MIMETYPE_VIDEO_AVC, width, height);
-        vf.setInteger(MediaFormat.KEY_COLOR_FORMAT,
-                MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface);
-        vf.setInteger(MediaFormat.KEY_BIT_RATE, (int) Math.min(16_000_000L, (long) width * height * 6));
-        vf.setInteger(MediaFormat.KEY_FRAME_RATE, 30);
-        vf.setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, 1);
         videoCodec = MediaCodec.createEncoderByType(MediaFormat.MIMETYPE_VIDEO_AVC);
-        videoCodec.configure(vf, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE);
+        try {
+            videoCodec.configure(videoFormat(videoCodec), null, null,
+                    MediaCodec.CONFIGURE_FLAG_ENCODE);
+        } catch (Exception e) {
+            // Some encoders reject profile/level hints; retry plain.
+            try { videoCodec.reset(); } catch (Exception ignored) {}
+            MediaFormat vf = MediaFormat.createVideoFormat(
+                    MediaFormat.MIMETYPE_VIDEO_AVC, width, height);
+            vf.setInteger(MediaFormat.KEY_COLOR_FORMAT,
+                    MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface);
+            vf.setInteger(MediaFormat.KEY_BIT_RATE, (int) Math.max(2_000_000L,
+                    Math.min(50_000_000L, (long) width * height * 30 * 22 / 100)));
+            vf.setInteger(MediaFormat.KEY_FRAME_RATE, 30);
+            vf.setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, 2);
+            videoCodec.configure(vf, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE);
+        }
         inputSurface = videoCodec.createInputSurface();
         videoCodec.start();
 
@@ -92,6 +162,8 @@ public class InternalRecorder {
     private long ptsUs() { return (System.nanoTime() - startNs) / 1000; }
 
     private void videoLoop() {
+        try { Process.setThreadPriority(Process.THREAD_PRIORITY_DISPLAY); }
+        catch (Exception ignored) {}
         MediaCodec.BufferInfo info = new MediaCodec.BufferInfo();
         long frameIntervalNs = 1_000_000_000L / 30;
         long nextFrame = System.nanoTime();
@@ -100,7 +172,10 @@ public class InternalRecorder {
             if (now >= nextFrame) {
                 Canvas canvas = null;
                 try {
-                    canvas = inputSurface.lockCanvas(null);
+                    // Hardware canvas: composite on GPU instead of software
+                    // rasterising a full-display bitmap every frame.
+                    try { canvas = inputSurface.lockHardwareCanvas(); }
+                    catch (Exception e) { canvas = inputSurface.lockCanvas(null); }
                     if (canvas != null) drawer.draw(canvas, width, height);
                 } catch (Exception ignored) {
                 } finally {
@@ -112,13 +187,20 @@ public class InternalRecorder {
                 nextFrame += frameIntervalNs;
                 if (nextFrame < now) nextFrame = now + frameIntervalNs;
             }
-            drain(videoCodec, info, true, 2000);
+            drain(videoCodec, info, true, 0);
+            long waitNs = nextFrame - System.nanoTime();
+            if (waitNs > 1_000_000L) {
+                try { Thread.sleep(Math.min(8L, waitNs / 1_000_000L)); }
+                catch (InterruptedException ignored) {}
+            }
         }
         try { videoCodec.signalEndOfInputStream(); } catch (Exception ignored) {}
         drainUntilEos(videoCodec, info, true);
     }
 
     private void audioLoop() {
+        try { Process.setThreadPriority(Process.THREAD_PRIORITY_AUDIO); }
+        catch (Exception ignored) {}
         MediaCodec.BufferInfo info = new MediaCodec.BufferInfo();
         byte[] pcm = new byte[4096];
         while (running) {

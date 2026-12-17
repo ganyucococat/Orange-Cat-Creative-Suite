@@ -167,7 +167,18 @@ public class MainActivity extends Activity {
     long lastBackPressMs;
     int modelChangeSeconds = 5;
     boolean cameraMode, cameraOn, frontCamera, photoMode = true;
-    boolean snapshotMode, muted; android.graphics.Bitmap stillBitmap;
+    boolean snapshotMode, vlogMode, squareMode, muted;
+    android.graphics.Bitmap stillBitmap;
+    View squareOverlay;
+    Button captureButton, videoPhotoButton;
+    GradientDrawable captureDrawable;
+    // camera zoom / focus
+    float cameraZoom = 1f, maxDigitalZoom = 1f;
+    android.hardware.camera2.CameraCaptureSession cameraSession;
+    android.hardware.camera2.CaptureRequest.Builder previewBuilder;
+    android.graphics.Rect activeArray;
+    android.hardware.camera2.params.MeteringRectangle focusRegion;
+    boolean cameraFacingFront;
     boolean animLoopRunning, blinkScheduled, autoResizeCached = true;
     int settingsTab = 0, settingsScrollY = 0;
     String chosenCameraId;
@@ -221,10 +232,12 @@ public class MainActivity extends Activity {
     boolean bgImageOn;
     String bgImageName;
     Bitmap bgBitmap;
+    final Paint bgPaint = new Paint(Paint.ANTI_ALIAS_FLAG | Paint.FILTER_BITMAP_FLAG);
     float bgScale = 1f, bgOffX, bgOffY;
     static final int REQ_BG_PICK = 13, REQ_REC_DIR = 14, REQ_STILL = 15;
     static final int REQ_IMPORT_ZIP = 16, REQ_RESTORE_ZIP = 17;
     long bounceStartMs;
+    long lastPitchDetectMs;
 
     // ---- recording ----
     MediaProjection projection;
@@ -650,10 +663,11 @@ public class MainActivity extends Activity {
         root.setOrientation(LinearLayout.VERTICAL);
         root.setGravity(Gravity.CENTER);
         root.setBackgroundColor(NAVY);
-        root.addView(title("Orange Cat PNG Camera\n0.37Stable"));
-        root.addView(bigButton("PNGtuber Studio", v -> { cameraMode = false; snapshotMode = false; showModelMode(); }, true));
-        root.addView(bigButton("PNGtuber Camera", v -> { cameraMode = true; snapshotMode = false; showModelMode(); }));
-        root.addView(bigButton("Snapshot", v -> { cameraMode = true; snapshotMode = true; cameraOn = true; showModelMode(); }));
+        root.addView(title("Orange Cat PNG Camera\n0.40Stable"));
+        root.addView(bigButton("PNGtuber Studio", v -> { cameraMode = false; snapshotMode = false; vlogMode = false; showModelMode(); }, true));
+        root.addView(bigButton("PNGtuber Camera", v -> { cameraMode = true; snapshotMode = false; vlogMode = false; photoMode = true; showModelMode(); }));
+        root.addView(bigButton("Snapshot", v -> { cameraMode = true; snapshotMode = true; vlogMode = false; cameraOn = true; photoMode = true; showModelMode(); }));
+        root.addView(bigButton("Vlog", v -> { cameraMode = true; snapshotMode = true; vlogMode = true; cameraOn = true; photoMode = false; showModelMode(); }));
         root.addView(bigButton("Edit Model", v -> showSetupGallery()));
         setContentView(root);
     }
@@ -1372,6 +1386,22 @@ public class MainActivity extends Activity {
         modelView = new ModelView(this);
         root.addView(modelView, new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+        squareOverlay = new View(this) {
+            final Paint barPaint = new Paint();
+            @Override protected void onDraw(Canvas canvas) {
+                if (!squareMode) return;
+                barPaint.setColor(Color.BLACK);
+                int w = getWidth(), h = getHeight(), side = Math.min(w, h);
+                int left = (w - side) / 2, top = (h - side) / 2;
+                canvas.drawRect(0, 0, w, top, barPaint);
+                canvas.drawRect(0, top + side, w, h, barPaint);
+                canvas.drawRect(0, top, left, top + side, barPaint);
+                canvas.drawRect(left + side, top, w, top + side, barPaint);
+            }
+        };
+        squareOverlay.setVisibility(squareMode ? View.VISIBLE : View.GONE);
+        root.addView(squareOverlay, new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
         if (currentModel != null) { ensureBitmaps(currentModel); modelView.setModel(currentModel);
             if (snapshotMode && prefs.getBoolean("snapSaved", false)) {
                 modelView.post(() -> {
@@ -1426,7 +1456,29 @@ public class MainActivity extends Activity {
         });
         modelButtons.addView(muteBtn);
         modelButtons.addView(smallButton("Select Model", v -> showSelectModel()));
+        Button squareBtn = smallButton(squareMode ? "Square \u2713" : "Square", null);
+        squareBtn.setOnClickListener(v -> {
+            squareMode = !squareMode;
+            squareBtn.setText(squareMode ? "Square \u2713" : "Square");
+            if (squareOverlay != null) {
+                squareOverlay.setVisibility(squareMode ? View.VISIBLE : View.GONE);
+                squareOverlay.invalidate();
+            }
+            prefs.edit().putBoolean("squareMode", squareMode).apply();
+        });
+        modelButtons.addView(squareBtn);
         modelButtons.addView(smallButton("Settings", v -> showSettings(settingsTab)));
+        if (cameraMode) {
+            videoPhotoButton = smallButton(photoMode ? "Video" : "Photo", null);
+            videoPhotoButton.setOnClickListener(v -> {
+                photoMode = !photoMode;
+                videoPhotoButton.setText(photoMode ? "Video" : "Photo");
+                if (captureDrawable != null)
+                    captureDrawable.setColor(photoMode ? Color.GRAY : Color.RED);
+                if (captureButton != null) captureButton.invalidate();
+            });
+            modelButtons.addView(videoPhotoButton);
+        }
         if (cameraMode && !snapshotMode) {
             Button camBtn = smallButton(cameraOn ? "Camera Off" : "Camera On", null);
             camBtn.setOnClickListener(v -> {
@@ -1508,23 +1560,13 @@ public class MainActivity extends Activity {
             controls.setOrientation(landscape ? LinearLayout.VERTICAL : LinearLayout.HORIZONTAL);
             controls.setGravity(Gravity.CENTER);
             controls.setAlpha(0.7f);
-            Button toggle = smallButton(photoMode ? "\uD83D\uDCF7" : "\uD83C\uDFA5", null);
-            toggle.setTextSize(30);
-            // fixed size so switching emoji never relayouts the controls
-            toggle.setLayoutParams(new LinearLayout.LayoutParams(dp(72), dp(72)));
             Button capture = new Button(this);
+            captureButton = capture;
             GradientDrawable cg = new GradientDrawable();
+            captureDrawable = cg;
             cg.setShape(GradientDrawable.OVAL);
             cg.setColor(photoMode ? Color.GRAY : Color.RED);
             cg.setStroke(dp(5), Color.WHITE);
-            // In-place only: icon + capture colour. No rebuild, no camera
-            // restart, no model decode, no disk I/O on toggle.
-            toggle.setOnClickListener(v -> {
-                photoMode = !photoMode;
-                toggle.setText(photoMode ? "\uD83D\uDCF7" : "\uD83C\uDFA5");
-                cg.setColor(photoMode ? Color.GRAY : Color.RED);
-                capture.invalidate();
-            });
             capture.setBackground(cg);
             LinearLayout.LayoutParams capLp = new LinearLayout.LayoutParams(dp(84), dp(84));
             capLp.setMargins(dp(24), dp(24), dp(24), dp(24));
@@ -1535,12 +1577,10 @@ public class MainActivity extends Activity {
             Button gallery = smallButton("\uD83D\uDDBC", v -> showCapturesGallery());
             gallery.setTextSize(30);
             if (landscape) {
-                controls.addView(toggle);
                 controls.addView(capture);
                 controls.addView(new View(this), new LinearLayout.LayoutParams(1, dp(80)));
                 controls.addView(gallery);
             } else {
-                controls.addView(toggle);
                 controls.addView(new View(this), new LinearLayout.LayoutParams(0, 1, 1));
                 controls.addView(capture);
                 controls.addView(new View(this), new LinearLayout.LayoutParams(0, 1, 1));
@@ -1721,6 +1761,15 @@ public class MainActivity extends Activity {
             try {
                 android.hardware.camera2.CameraCharacteristics ch =
                     cm.getCameraCharacteristics(chosen);
+                activeArray = ch.get(android.hardware.camera2.CameraCharacteristics
+                        .SENSOR_INFO_ACTIVE_ARRAY_SIZE);
+                Float mz = ch.get(android.hardware.camera2.CameraCharacteristics
+                        .SCALER_AVAILABLE_MAX_DIGITAL_ZOOM);
+                maxDigitalZoom = mz == null ? 1f : Math.max(1f, mz);
+                Integer facingActual = ch.get(android.hardware.camera2
+                        .CameraCharacteristics.LENS_FACING);
+                cameraFacingFront = facingActual != null && facingActual
+                        == android.hardware.camera2.CameraCharacteristics.LENS_FACING_FRONT;
                 Integer sensor = ch.get(android.hardware.camera2.CameraCharacteristics.SENSOR_ORIENTATION);
                 android.hardware.camera2.params.StreamConfigurationMap map = ch.get(
                     android.hardware.camera2.CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP);
@@ -1762,8 +1811,9 @@ public class MainActivity extends Activity {
                         cam.createCaptureSession(java.util.Collections.singletonList(surface),
                                 new android.hardware.camera2.CameraCaptureSession.StateCallback() {
                                     public void onConfigured(android.hardware.camera2.CameraCaptureSession ses) {
-                                        try { ses.setRepeatingRequest(b.build(), null, null); }
-                                        catch (Exception ignored) {}
+                                        cameraSession = ses;
+                                        previewBuilder = b;
+                                        applyCameraControls(false);
                                     }
                                     public void onConfigureFailed(android.hardware.camera2.CameraCaptureSession ses) {}
                                 }, null);
@@ -1778,7 +1828,211 @@ public class MainActivity extends Activity {
     }
 
     void stopCamera() {
+        cameraSession = null;
+        previewBuilder = null;
+        focusRegion = null;
         if (cameraDevice != null) { cameraDevice.close(); cameraDevice = null; }
+    }
+
+    void applyCameraControls(boolean triggerFocus) {
+        if (cameraSession == null || previewBuilder == null) return;
+        try {
+            if (activeArray != null) {
+                float z = Math.max(1f, Math.min(maxDigitalZoom, cameraZoom));
+                int cw = Math.round(activeArray.width() / z);
+                int chh = Math.round(activeArray.height() / z);
+                int left = activeArray.left + (activeArray.width() - cw) / 2;
+                int top = activeArray.top + (activeArray.height() - chh) / 2;
+                previewBuilder.set(android.hardware.camera2.CaptureRequest
+                        .SCALER_CROP_REGION,
+                        new android.graphics.Rect(left, top, left + cw, top + chh));
+            }
+            if (focusRegion != null) {
+                previewBuilder.set(android.hardware.camera2.CaptureRequest
+                        .CONTROL_AF_MODE, android.hardware.camera2
+                        .CaptureRequest.CONTROL_AF_MODE_AUTO);
+                previewBuilder.set(android.hardware.camera2.CaptureRequest
+                        .CONTROL_AF_REGIONS,
+                        new android.hardware.camera2.params.MeteringRectangle[]{focusRegion});
+                previewBuilder.set(android.hardware.camera2.CaptureRequest
+                        .CONTROL_AE_REGIONS,
+                        new android.hardware.camera2.params.MeteringRectangle[]{focusRegion});
+            } else {
+                previewBuilder.set(android.hardware.camera2.CaptureRequest
+                        .CONTROL_AF_MODE, android.hardware.camera2
+                        .CaptureRequest.CONTROL_AF_MODE_CONTINUOUS_PICTURE);
+                previewBuilder.set(android.hardware.camera2.CaptureRequest
+                        .CONTROL_AF_REGIONS, null);
+                previewBuilder.set(android.hardware.camera2.CaptureRequest
+                        .CONTROL_AE_REGIONS, null);
+            }
+            if (triggerFocus && focusRegion != null) {
+                previewBuilder.set(android.hardware.camera2.CaptureRequest
+                        .CONTROL_AF_TRIGGER, android.hardware.camera2
+                        .CaptureRequest.CONTROL_AF_TRIGGER_START);
+                cameraSession.capture(previewBuilder.build(), null, null);
+                previewBuilder.set(android.hardware.camera2.CaptureRequest
+                        .CONTROL_AF_TRIGGER, android.hardware.camera2
+                        .CaptureRequest.CONTROL_AF_TRIGGER_IDLE);
+            }
+            cameraSession.setRepeatingRequest(previewBuilder.build(), null, null);
+        } catch (Exception ignored) {}
+    }
+
+    void focusCameraAt(float viewX, float viewY, int viewW, int viewH) {
+        if (!cameraOn || activeArray == null || viewW <= 0 || viewH <= 0) return;
+        float nx = Math.max(0f, Math.min(1f, viewX / viewW));
+        float ny = Math.max(0f, Math.min(1f, viewY / viewH));
+        if (cameraFacingFront) nx = 1f - nx;
+        float sx = nx, sy = ny;
+        int rotation = getWindowManager().getDefaultDisplay().getRotation();
+        if (viewW > viewH) {
+            // raw buffer is rotated 90 deg vs the upright preview in landscape
+            if (rotation == android.view.Surface.ROTATION_270
+                    || rotation == android.view.Surface.ROTATION_180) {
+                sx = ny; sy = 1f - nx;
+            } else {
+                sx = 1f - ny; sy = nx;
+            }
+        } else if (rotation == android.view.Surface.ROTATION_180) {
+            sx = 1f - nx; sy = 1f - ny;
+        }
+        int cx = activeArray.left + Math.round(sx * activeArray.width());
+        int cy = activeArray.top + Math.round(sy * activeArray.height());
+        int half = Math.max(40, Math.round(Math.min(activeArray.width(),
+                activeArray.height()) * 0.06f));
+        android.graphics.Rect r = new android.graphics.Rect(
+                Math.max(activeArray.left, cx - half),
+                Math.max(activeArray.top, cy - half),
+                Math.min(activeArray.right, cx + half),
+                Math.min(activeArray.bottom, cy + half));
+        focusRegion = new android.hardware.camera2.params.MeteringRectangle(r, 1000);
+        applyCameraControls(true);
+    }
+
+    void autoFocusCamera() {
+        focusRegion = null;
+        applyCameraControls(false);
+    }
+
+    // Camera bitmap matching the on-screen preview. TextureView.getBitmap
+    // does not apply the preview rotation, so in horizontal (landscape) the
+    // raw frame is sideways in saved photos/videos while vertical is fine.
+    // Rotate the landscape frame back upright and centre-crop fill.
+    // Latest camera frame for the recorder thread. 0.39 captured a fresh
+    // full-display bitmap (plus a rotated copy in landscape) on the UI
+    // thread every 33ms: ~40MB of allocation per frame at 2880x1800,
+    // which caused GC/UI lag and dropped recording frame rate. Now a
+    // dedicated thread reuses triple buffers (TextureView.getBitmap is
+    // thread-safe) and caps the camera cache at the camera's native
+    // 1920px long edge -- the preview stream is at most 1920 wide, so
+    // capturing it at display size only upscaled. Output resolution is
+    // unchanged; the model is still drawn at full recording size.
+    volatile Bitmap cachedCameraFrame;
+    final Bitmap[] cameraFrameBuffers = new Bitmap[3];
+    Bitmap cameraRawBuffer;
+    int cameraBufferIndex;
+    int cameraCacheW, cameraCacheH;
+    android.os.HandlerThread cameraCacheThread;
+    android.os.Handler cameraCacheHandler;
+    final Paint cameraRotatePaint = new Paint(Paint.FILTER_BITMAP_FLAG);
+    final Matrix cameraRotateMatrix = new Matrix();
+    final Canvas cameraRotateCanvas = new Canvas();
+    final Runnable cameraCacheTick = new Runnable() {
+        public void run() {
+            if (!recording || !cameraOn) return;
+            long start = android.os.SystemClock.uptimeMillis();
+            updateCachedCameraFrame();
+            if (cameraCacheHandler != null && recording) {
+                long spent = android.os.SystemClock.uptimeMillis() - start;
+                cameraCacheHandler.postDelayed(this, Math.max(1, 33 - spent));
+            }
+        }
+    };
+
+    Bitmap reusableBitmap(Bitmap b, int w, int h) {
+        if (b != null && b.getWidth() == w && b.getHeight() == h
+                && b.getConfig() == Bitmap.Config.ARGB_8888 && b.isMutable())
+            return b;
+        return Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888);
+    }
+
+    void updateCachedCameraFrame() {
+        if (cameraTexture == null || !cameraTexture.isAvailable()
+                || cameraCacheW <= 0 || cameraCacheH <= 0) return;
+        int w = cameraCacheW, h = cameraCacheH;
+        int idx = cameraBufferIndex;
+        cameraBufferIndex = (cameraBufferIndex + 1) % cameraFrameBuffers.length;
+        Bitmap out = reusableBitmap(cameraFrameBuffers[idx], w, h);
+        cameraFrameBuffers[idx] = out;
+        try {
+            if (w <= h) {
+                cameraTexture.getBitmap(out);
+            } else {
+                cameraRawBuffer = reusableBitmap(cameraRawBuffer, h, w);
+                cameraTexture.getBitmap(cameraRawBuffer);
+                int rotation = getWindowManager().getDefaultDisplay().getRotation();
+                float angle = (rotation == android.view.Surface.ROTATION_270
+                        || rotation == android.view.Surface.ROTATION_180) ? 90f : -90f;
+                if (cameraFacingFront) angle = -angle;
+                cameraRotateMatrix.reset();
+                cameraRotateMatrix.postTranslate(-h / 2f, -w / 2f);
+                cameraRotateMatrix.postRotate(angle);
+                cameraRotateMatrix.postTranslate(w / 2f, h / 2f);
+                cameraRotateCanvas.setBitmap(out);
+                cameraRotateCanvas.drawBitmap(cameraRawBuffer,
+                        cameraRotateMatrix, cameraRotatePaint);
+                cameraRotateCanvas.setBitmap(null);
+            }
+            cachedCameraFrame = out;
+        } catch (Exception ignored) {}
+    }
+
+    void startCameraCache(int viewW, int viewH) {
+        stopCameraCache();
+        float scale = Math.min(1f, 1920f / Math.max(viewW, viewH));
+        cameraCacheW = Math.max(2, Math.round(viewW * scale)) & ~1;
+        cameraCacheH = Math.max(2, Math.round(viewH * scale)) & ~1;
+        updateCachedCameraFrame();  // first frame ready before encoder starts
+        cameraCacheThread = new android.os.HandlerThread("ocp-camera-cache",
+                android.os.Process.THREAD_PRIORITY_DISPLAY);
+        cameraCacheThread.start();
+        cameraCacheHandler = new android.os.Handler(cameraCacheThread.getLooper());
+        cameraCacheHandler.postDelayed(cameraCacheTick, 33);
+    }
+
+    void stopCameraCache() {
+        if (cameraCacheHandler != null)
+            cameraCacheHandler.removeCallbacks(cameraCacheTick);
+        cameraCacheHandler = null;
+        if (cameraCacheThread != null) {
+            cameraCacheThread.quitSafely();
+            try { cameraCacheThread.join(500); } catch (Exception ignored) {}
+            cameraCacheThread = null;
+        }
+    }
+
+    Bitmap cameraBitmapUpright(int w, int h) {
+        if (cameraTexture == null || !cameraTexture.isAvailable()) return null;
+        if (w <= h) return cameraTexture.getBitmap(w, h);
+        // Landscape: the raw frame holds the scene sideways. Request it at
+        // swapped (portrait) dimensions so its aspect is undistorted, then
+        // rotate upright into exactly w x h. (0.38 requested w x h and
+        // scaled by w/h, which stretched the saved background.)
+        Bitmap raw = cameraTexture.getBitmap(h, w);
+        if (raw == null) return null;
+        int rotation = getWindowManager().getDefaultDisplay().getRotation();
+        float angle = (rotation == android.view.Surface.ROTATION_270
+                || rotation == android.view.Surface.ROTATION_180) ? 90f : -90f;
+        if (cameraFacingFront) angle = -angle;
+        Bitmap out = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888);
+        Canvas cv = new Canvas(out);
+        Matrix m = new Matrix();
+        m.postTranslate(-h / 2f, -w / 2f);
+        m.postRotate(angle);
+        m.postTranslate(w / 2f, h / 2f);
+        cv.drawBitmap(raw, m, new Paint(Paint.FILTER_BITMAP_FLAG));
+        return out;
     }
 
     void playSound(int res) {
@@ -1792,11 +2046,12 @@ public class MainActivity extends Activity {
             int w = modelView.getWidth(), h = modelView.getHeight();
             Bitmap bmp = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888);
             Canvas cv = new Canvas(bmp);
-            if (cameraOn && cameraTexture != null) {
-                Bitmap cam = cameraTexture.getBitmap(w, h);
-                if (cam != null) cv.drawBitmap(cam, 0, 0, null);
+            modelView.drawScene(cv, w, h, true);
+            if (squareMode) {
+                int side = Math.min(w, h);
+                bmp = Bitmap.createBitmap(bmp, (w - side) / 2, (h - side) / 2,
+                        side, side);
             }
-            modelView.drawScene(cv, w, h);
             String name = "OrangeCatPng-" + new java.text.SimpleDateFormat(
                     "yyyyMMdd-HHmmss", java.util.Locale.US).format(new java.util.Date()) + ".png";
             ContentValues v = new ContentValues();
@@ -2422,8 +2677,11 @@ public class MainActivity extends Activity {
                 currentRms = rms;
                 boolean open = !muted && rms > sensitivity;
                 if (open) lastAudioMs = System.currentTimeMillis();
-                if (autoPitchMode && rms > sensitivity * 0.6 && currentExpr == null)
+                if (autoPitchMode && rms > sensitivity * 0.6 && currentExpr == null
+                        && System.currentTimeMillis() - lastPitchDetectMs >= 120) {
+                    lastPitchDetectMs = System.currentTimeMillis();
                     detectPitch(buf, n, rate);
+                }
                 long now = System.currentTimeMillis();
                 if (open) mouthHoldUntil = now + 140;
                 boolean shouldOpen = now < mouthHoldUntil;
@@ -2528,19 +2786,43 @@ public class MainActivity extends Activity {
             float qScale = videoQuality == 0 ? 0.5f : videoQuality == 1 ? 0.75f : 1f;
             int recW = Math.round(dm.widthPixels * qScale);
             int recH = Math.round(dm.heightPixels * qScale);
-            internalRecorder = new InternalRecorder(recW, recH,
-                    (canvas, w, h) -> modelView.drawScene(canvas, w, h),
+            if (squareMode) {
+                int side = Math.min(recW, recH);
+                recW = side; recH = side;
+            }
+            recW &= ~1; recH &= ~1;
+            // Decode every expression now so a mid-recording emote switch
+            // never decodes a PNG on the recorder/UI thread.
+            if (currentModel != null)
+                for (Expression e : currentModel.expressions) ensureExprBitmaps(e);
+            final int viewW = modelView.getWidth(), viewH = modelView.getHeight();
+            internalRecorder = new InternalRecorder(recW, recH, videoQuality,
+                    (canvas, w, h) -> {
+                        if (squareMode || viewW <= 0 || viewH <= 0) {
+                            modelView.drawScene(canvas, w, h, true);
+                        } else {
+                            // Scene coordinates are view-sized; scale the
+                            // whole scene to the recording size so model
+                            // position/size match the preview at any quality.
+                            canvas.save();
+                            canvas.scale((float) w / viewW, (float) h / viewH);
+                            modelView.drawScene(canvas, viewW, viewH, true);
+                            canvas.restore();
+                        }
+                    },
                     (rms, pcm, count) -> {
                         long now = System.currentTimeMillis();
                         currentRms = rms;
                         if (!muted && rms > sensitivity) {
                             mouthHoldUntil = now + 140; lastAudioMs = now;
-                            if (autoPitchMode && currentExpr == null)
-                                detectPitch(pcm, count, 44100);
                         }
-                        if (autoPitchMode && rms > sensitivity * 0.6 && currentExpr == null)
+                        // Autocorrelation is the heaviest audio work; run
+                        // it at most ~8x/sec, not twice per PCM chunk.
+                        if (autoPitchMode && rms > sensitivity * 0.6
+                                && currentExpr == null
+                                && now - lastPitchDetectMs >= 120) {
+                            lastPitchDetectMs = now;
                             detectPitch(pcm, count, 44100);
-                        if (false) {
                         }
                         boolean shouldOpen = now < mouthHoldUntil;
                         if (shouldOpen != mouthOpen) {
@@ -2549,14 +2831,16 @@ public class MainActivity extends Activity {
                         }
                     });
             internalRecorder.setPreferredDevice(preferredMic());
-            internalRecorder.start(recordPfd);
             recording = true;
+            if (cameraOn && viewW > 0) startCameraCache(viewW, viewH);
+            internalRecorder.start(recordPfd);
             startTimer();
             if (recordButton != null) recordButton.setText("\u25a0 Stop");
             playSound(R.raw.beep);
             toast("Recording started");
         } catch (Throwable e) {
             recording = false;
+            stopCameraCache();
             resetTimerText();
             toast("Saving failed");
             cleanupRecording(false);
@@ -2569,6 +2853,8 @@ public class MainActivity extends Activity {
         recording = false;
         resetTimerText();
         boolean ok = internalRecorder != null && internalRecorder.stop();
+        stopCameraCache();
+        cachedCameraFrame = null;
         internalRecorder = null;
         cleanupRecording(ok);
         if (recordButton != null) recordButton.setText("\u25cf Record");
@@ -2832,6 +3118,7 @@ public class MainActivity extends Activity {
         videoQuality = prefs.getInt("videoQuality", 2);
         modelChangeSeconds = prefs.getInt("modelChangeSeconds", 5);
         frontCamera = prefs.getBoolean("frontCamera", false);
+        squareMode = prefs.getBoolean("squareMode", false);
         chosenMicKey = prefs.getString("chosenMicKey", null);
         chosenMicName = prefs.getString("chosenMicName", null);
         recordDirUri = prefs.getString("recordDirUri", null);
@@ -3149,8 +3436,7 @@ public class MainActivity extends Activity {
         Matrix m = new Matrix();
         m.postScale(fit, fit);
         m.postTranslate((w - dw) / 2 + bgOffX, (h - dh) / 2 + bgOffY);
-        canvas.drawBitmap(bgBitmap, m,
-                new Paint(Paint.ANTI_ALIAS_FLAG | Paint.FILTER_BITMAP_FLAG));
+        canvas.drawBitmap(bgBitmap, m, bgPaint);
     }
 
 
@@ -4122,6 +4408,7 @@ public class MainActivity extends Activity {
         android.view.ScaleGestureDetector scaleGestures;
         int dragMode; // 0 none, 1 move, 2 corner, 3 edgeX, 4 edgeY, 5 rotate
         float lastX, lastY, startAngle, startRotation, startDist, startScaleX, startScaleY, pinchDist;
+        float focusRingX = -1, focusRingY; long focusRingUntil;
 
         ModelView(Context ctx) {
             super(ctx);
@@ -4133,18 +4420,44 @@ public class MainActivity extends Activity {
             scaleGestures = new android.view.ScaleGestureDetector(ctx,
                 new android.view.ScaleGestureDetector.SimpleOnScaleGestureListener() {
                     @Override public boolean onScale(android.view.ScaleGestureDetector d) {
-                        if (!editing) return false;
                         float f = d.getScaleFactor();
-                        scaleX = Math.max(0.05f, scaleX * f);
-                        scaleY = Math.max(0.05f, scaleY * f);
-                        invalidate();
-                        return true;
+                        if (editing) {
+                            scaleX = Math.max(0.05f, scaleX * f);
+                            scaleY = Math.max(0.05f, scaleY * f);
+                            invalidate();
+                            return true;
+                        }
+                        if (cameraMode && cameraOn) {
+                            cameraZoom = Math.max(1f, Math.min(maxDigitalZoom,
+                                    cameraZoom * f));
+                            applyCameraControls(false);
+                            return true;
+                        }
+                        return false;
                     }
                 });
             gestures = new GestureDetector(ctx, new GestureDetector.SimpleOnGestureListener() {
+                @Override public boolean onSingleTapConfirmed(MotionEvent e) {
+                    if (cameraMode && cameraOn && !recording
+                            && (!editing || !insideModel(e.getX(), e.getY()))) {
+                        focusCameraAt(e.getX(), e.getY(), getWidth(), getHeight());
+                        focusRingX = e.getX(); focusRingY = e.getY();
+                        focusRingUntil = System.currentTimeMillis() + 900;
+                        invalidate();
+                        ui.postDelayed(() -> invalidate(), 950);
+                    }
+                    return true;
+                }
                 @Override public boolean onDoubleTap(MotionEvent e) {
-                    if (model == null || recording) return true;
-                    if (!editing && !insideModel(e.getX(), e.getY())) return true;
+                    if (recording) return true;
+                    boolean inside = model != null && insideModel(e.getX(), e.getY());
+                    if (!inside && cameraMode && cameraOn) {
+                        autoFocusCamera();
+                        focusRingX = -1;
+                        invalidate();
+                    }
+                    if (model == null) return true;
+                    if (!editing && !inside) return true;
                     editing = !editing;   // enter transform / commit
                     if (!editing) saveSettings();
                     invalidate();
@@ -4170,7 +4483,7 @@ public class MainActivity extends Activity {
             if (model == null || bmps == null || bmps[0] == null) return;
             Bitmap b = bmps[0];
             int refW = b.getWidth(), refH = b.getHeight();
-            if (prefs.getBoolean("autoResize", true)) {
+            if (autoResizeCached) {
                 for (Bitmap bb : bmps) {
                     if (bb == null) continue;
                     refW = Math.min(refW, bb.getWidth());
@@ -4216,20 +4529,50 @@ public class MainActivity extends Activity {
         }
 
         @Override protected void onDraw(Canvas canvas) {
-            drawScene(canvas, getWidth(), getHeight());
+            drawScene(canvas, getWidth(), getHeight(), false);
             Bitmap[] bmps2 = activeBitmaps();
             if (editing && model != null && bmps2 != null && bmps2[state] != null) drawTransformBox(canvas);
+            if (focusRingX >= 0 && System.currentTimeMillis() < focusRingUntil) {
+                Paint ring = new Paint(Paint.ANTI_ALIAS_FLAG);
+                ring.setStyle(Paint.Style.STROKE);
+                ring.setStrokeWidth(dp(2));
+                ring.setColor(Color.WHITE);
+                ring.setShadowLayer(dp(3), 0, 0, Color.BLACK);
+                canvas.drawCircle(focusRingX, focusRingY, dp(34), ring);
+            }
         }
 
         // Green backdrop + model only. Used by the screen and by internal
         // recording, so the video never contains buttons or system UI.
         void drawScene(Canvas canvas, int w, int h) {
-            boolean forScreen = (w == getWidth() && h == getHeight());
-            if (cameraOn && forScreen) {
+            // Recording path: always include the camera when it is on.
+            // (The old size-equality test excluded it at full quality,
+            // giving black-background videos with only the model.)
+            drawScene(canvas, w, h, cameraOn);
+        }
+
+        void drawScene(Canvas canvas, int w, int h, boolean includeCamera) {
+            if (squareMode && w == h && getWidth() > 0 && getHeight() > 0 && getWidth() != getHeight()
+                    && (getWidth() != w || getHeight() != h)) {
+                int vw = getWidth(), vh = getHeight(), side = Math.min(vw, vh);
+                float scale = (float) w / side;
+                canvas.save();
+                canvas.scale(scale, scale);
+                canvas.translate(-(vw - side) / 2f, -(vh - side) / 2f);
+                drawScene(canvas, vw, vh, includeCamera);
+                canvas.restore();
+                return;
+            }
+            if (cameraOn && !includeCamera) {
             } else if (cameraOn && cameraTexture != null && cameraTexture.isAvailable()) {
-                Bitmap frame = cameraTexture.getBitmap(w, h);
-                if (frame != null) canvas.drawBitmap(frame, 0, 0, null);
-                else canvas.drawColor(bgColor);
+                Bitmap frame = recording && cachedCameraFrame != null
+                        ? cachedCameraFrame : cameraBitmapUpright(w, h);
+                if (frame != null) {
+                    if (frame.getWidth() == w && frame.getHeight() == h)
+                        canvas.drawBitmap(frame, 0, 0, null);
+                    else canvas.drawBitmap(frame, null,
+                            new android.graphics.Rect(0, 0, w, h), paint);
+                } else canvas.drawColor(bgColor);
             } else {
                 canvas.drawColor(bgColor);
                 drawBgImage(canvas, w, h);
