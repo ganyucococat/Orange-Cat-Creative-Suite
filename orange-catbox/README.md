@@ -8,7 +8,13 @@ Bluetooth file transfer between two Android devices running Orange Catbox.
   which number is correct, and **both** people tap that number.
 - The pairing is remembered (a shared secret is stored; reconnects use an HMAC
   challenge, no number step). **Forget** removes a remembered device.
-- **Send Files** picks one or many files. Received files go to
+- **Select Files to Send** opens a Shorts Maker-style file explorer (sidebar:
+  Recent / Favourites / Downloads / Documents / Images / Audio files / Videos /
+  Internal storage, folder browsing, favourite paths, sort, grid/list) listing
+  **any file type**, not just video. Tap to tick many files (or Select all
+  shown), then **Send Selected**. Selection is kept if you pick before
+  connecting. **Other files…** opens the system picker for files scoped
+  storage hides from the explorer (some non-media files from other apps). Received files go to
   **Documents/Catbox Files** (MediaStore; if a device rejects the Documents
   insert, it falls back to Download/Catbox Files and says so in the log).
   Sending works both ways over the same connection. Received files are
@@ -23,9 +29,11 @@ Bluetooth file transfer between two Android devices running Orange Catbox.
   address is a rotating private address rather than the classic BD_ADDR, and
   apps cannot read their own classic MAC on modern Android.
 - Permissions: Android 12+ Nearby devices (scan/advertise/connect, scan is
-  `neverForLocation`); Android 10–11 fine location for scanning.
+  `neverForLocation`); Android 10–11 fine location for scanning. Explorer:
+  media read permissions (images/video/audio on Android 13+, storage read
+  below), asked on first explorer open.
 
-## Honest limits (0.01, not device-verified yet)
+## Honest limits (not device-verified yet)
 
 - Both devices need BLE advertising + L2CAP CoC support; some tablets/phones
   lack advertising. The app logs the failure code if so.
@@ -39,6 +47,6 @@ Bluetooth file transfer between two Android devices running Orange Catbox.
 - Username is broadcast in plain text to anyone scanning nearby while the app
   is open.
 
-Package `com.orangecat.catbox`, version 0.01 (vc1), min Android 10.
+Package `com.orangecat.catbox`, version 0.02 (vc2), min Android 10.
 Build: `./build.sh` (needs the shared Orange Cat `toolchain/` beside it —
 JDK 17, Android SDK 34, signing keystore; not in this repo).
