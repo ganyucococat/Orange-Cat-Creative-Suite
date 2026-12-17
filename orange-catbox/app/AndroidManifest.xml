@@ -1,8 +1,8 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
     package="com.orangecat.catbox"
-    android:versionCode="2"
-    android:versionName="0.02">
+    android:versionCode="6"
+    android:versionName="0.06Stable">
     <!-- Android 11 and below -->
     <uses-permission android:name="android.permission.BLUETOOTH" android:maxSdkVersion="30" />
     <uses-permission android:name="android.permission.BLUETOOTH_ADMIN" android:maxSdkVersion="30" />
@@ -12,22 +12,34 @@
         android:usesPermissionFlags="neverForLocation" />
     <uses-permission android:name="android.permission.BLUETOOTH_ADVERTISE" />
     <uses-permission android:name="android.permission.BLUETOOTH_CONNECT" />
-    <!-- file explorer (any file type via MediaStore) -->
-    <uses-permission android:name="android.permission.READ_EXTERNAL_STORAGE"
-        android:maxSdkVersion="32" />
-    <uses-permission android:name="android.permission.READ_MEDIA_IMAGES" />
-    <uses-permission android:name="android.permission.READ_MEDIA_VIDEO" />
-    <uses-permission android:name="android.permission.READ_MEDIA_AUDIO" />
+    <!-- keep CPU awake during a transfer; system file picker needs no storage/media permissions -->
+    <uses-permission android:name="android.permission.WAKE_LOCK" />
+    <!-- Wi-Fi fast path: TCP on the same LAN after Bluetooth verification.
+         Normal permissions, no runtime prompt. CHANGE_WIFI_STATE is for
+         the low-latency Wi-Fi lock held while connected. -->
+    <uses-permission android:name="android.permission.INTERNET" />
+    <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
+    <uses-permission android:name="android.permission.CHANGE_WIFI_STATE" />
+    <!-- Background work (0.06): foreground service so advertising, the
+         Bluetooth link and transfers survive app-switch / screen-off.
+         POST_NOTIFICATIONS is the runtime prompt for its notification. -->
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_CONNECTED_DEVICE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC" />
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
     <uses-feature android:name="android.hardware.bluetooth_le" android:required="true" />
     <uses-sdk android:minSdkVersion="29" android:targetSdkVersion="34" />
     <application android:label="Orange Catbox" android:icon="@mipmap/ic_launcher"
         android:theme="@android:style/Theme.Material.Light.NoActionBar" android:allowBackup="true">
         <activity android:name=".MainActivity" android:exported="true"
+            android:launchMode="singleTask"
             android:configChanges="orientation|screenSize|keyboardHidden">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
         </activity>
+        <service android:name=".CatboxService" android:exported="false"
+            android:foregroundServiceType="connectedDevice|dataSync" />
     </application>
 </manifest>

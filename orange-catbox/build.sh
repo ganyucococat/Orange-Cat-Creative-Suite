@@ -46,8 +46,8 @@ javac -encoding UTF-8 -source 17 -target 17 -classpath "$ANDROID_JAR" \
 cd "$OUT/dex" && zip -q ../unsigned.apk classes.dex && cd ../..
 "$BT/zipalign" -f 4 "$OUT/unsigned.apk" "$OUT/aligned.apk"
 "$BT/apksigner" sign --ks toolchain/debug.keystore --ks-pass pass:android \
-  --key-pass pass:android --out Orange-Catbox-0.02.apk "$OUT/aligned.apk"
-"$BT/apksigner" verify --print-certs Orange-Catbox-0.02.apk | head -2 || true
-"$BT/aapt2" dump badging Orange-Catbox-0.02.apk | head -3 || true
-ls -la Orange-Catbox-0.02.apk
-sha256sum Orange-Catbox-0.02.apk
+  --key-pass pass:android --out Orange-Catbox-0.06Stable.apk "$OUT/aligned.apk"
+"$BT/apksigner" verify --print-certs Orange-Catbox-0.06Stable.apk | head -2 || true
+"$BT/aapt2" dump badging Orange-Catbox-0.06Stable.apk | head -3 || true
+ls -la Orange-Catbox-0.06Stable.apk
+sha256sum Orange-Catbox-0.06Stable.apk

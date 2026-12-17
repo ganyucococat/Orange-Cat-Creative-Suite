@@ -55,3 +55,142 @@ when done.
   READ_EXTERNAL_STORAGE maxSdk 32, requested on first explorer open.
 - NOT device-verified: pairing/transfer after thread fix, explorer listing
   completeness on Cat's tablet/phone (scoped storage), thumbnail load.
+
+## 0.03 (2026-12-17)
+- Cat device test 0.02 (~12:03 +08, photo of phone): inbuilt explorer layout
+  squished on phone portrait (sidebar ate the width, file grid crushed to
+  slivers). Cat: "Instead of a inbuilt explorer, can I have the phone own's
+  explorer and able to select multiple files?" Build next, skip repo until
+  stable.
+- Inbuilt Shorts-style explorer removed entirely (~650 lines). Select Files
+  to Send / Send Files now open the system explorer
+  (ACTION_OPEN_DOCUMENT, */*, EXTRA_ALLOW_MULTIPLE — any file type,
+  multi-select). Picked while connected: sends immediately. Picked before
+  connecting: selection kept and listed on main screen with Send Selected
+  Files / Clear Selected; persistable read permission taken.
+- Media/storage permissions removed from manifest (system picker needs
+  none). Pairing/transfer code unchanged from 0.02 thread fix.
+- NOT device-verified: pairing/transfer after 0.02 thread fix still unproven
+  (Cat's 0.02 test only reached the explorer), system picker multi-select
+  on her phone/tablet.
+- Repo NOT updated (Cat: skip repo until stable).
+- Drive Output anyone-with-link: https://drive.google.com/file/d/178IFEFZL_TtXlUYVjkMBszWuEyEamMct/view?usp=drivesdk (33,278 bytes, size matches local).
+
+## 0.04 (2026-12-17)
+- Cat device test 0.03 (~12:14-12:15 +08): pairing/remembered worked
+  (Cat Phone <-> Cat Tab), but a 1.6 MB PNG send died mid-transfer:
+  phone "Sending ... 62%", "Send not confirmed (1.6 MB, ~24.3 KB/s)",
+  repeated "Send error: Broken pipe"; tablet repeated "Disconnected: null".
+  Cat: "Build".
+- Research (Android docs + BLE/L2CAP sources): LE CoC is credit-based flow
+  control; good practice is to stop advertising while connected when only
+  one connection is wanted; throughput is bound by connection interval /
+  DLE / packet size, and tiny separate writes waste credits/events.
+- Causes found in code: both devices kept LOW_LATENCY advertising (and the
+  responder could keep scanning) while connected, sharing the radio with
+  the transfer; each 16 KB frame was 3 socket writes (1-byte + 4-byte
+  header + payload); no pacing beyond stack buffers; sendFrame swallowed
+  write errors so the sender kept writing every remaining chunk (Broken
+  pipe spam) and waited 60 s for an ACK that could never come; a stale
+  connection thread's finally could close a newer connection; partial
+  receives were deleted on disconnect, so any drop restarted the file.
+- Fixes: stop scan+advertising while connecting/connected (resume on
+  disconnect), nearby buttons paused while connected; one socket write per
+  frame; 4 KB chunks; buffered in/out; receiver progress ACK every 64 KB,
+  sender paced to a 256 KB window (30 s no-progress = drop); write failure
+  aborts the attempt with one log line; sender auto-reconnects (scan for
+  the remembered peer, HMAC auth, up to 6 attempts/45 s each) and resumes
+  from the receiver's kept partial (name+size+SHA-256 matched, READY
+  offset handshake; already-published file is reported complete instead of
+  duplicated); manual Disconnect on either side suppresses auto-reconnect;
+  generation-safe close; wake lock while connected; clearer disconnect log.
+- Protocol changed (READY/PROGRESS frames): install 0.04 on BOTH devices.
+  A 0.03 peer still receives from the start after a 10 s resume-reply wait,
+  but pacing/resume need 0.04 both sides.
+- Repo NOT updated (Cat: skip repo until stable).
+- NOT device-verified: needs Cat's two-device test — same 1.6 MB PNG (or
+  bigger) phone->tablet and tablet->phone, watch speed + whether a drop
+  now auto-reconnects and resumes instead of failing.
+- Drive Output anyone-with-link: https://drive.google.com/file/d/1t6EMq7u4Nmd4TKX69lhrVe8whpIuZO9q/view?usp=drivesdk (37,374 bytes, size matches local, vc4/0.04, same cert 2ec705bb…, sha256 d4ad8512…).
+
+## 0.05 (2026-12-17)
+- Cat device test 0.04: "It works" (~12:22 +08). New spec: when Bluetooth
+  connected and sending files, use Wi-Fi if available; verification/linking
+  confirmation stays via Bluetooth. "Build".
+- Implemented: discovery/number pairing/remembered HMAC auth unchanged on
+  Bluetooth. On send, sender requests a one-time Wi-Fi endpoint over the
+  verified Bluetooth link (capability frame F_CAPS; older peer = Bluetooth).
+  Receiver offers LAN IPv4 (wlan/ap/eth/rndis, site-local) + ephemeral TCP
+  port + one-time token, accepts one connection for 15 s, sender proves the
+  pairing secret via HMAC(token) — secret/token never sent over Wi-Fi — then
+  the same framed file protocol runs over TCP, every frame AES-GCM encrypted
+  (keys = HMAC(secret, direction|token), counter IVs), 64 KB chunks, 4 MB
+  pacing window, progress ACK every 512 KB. Same Wi-Fi or hotspot both work;
+  Wi-Fi Direct deliberately not used (no group negotiation/dialogs, keeps
+  current Wi-Fi connection).
+- Fallback: no LAN address / peer unavailable / different network / AP
+  isolation / handshake timeout -> Bluetooth send; Wi-Fi drop mid-file ->
+  Bluetooth resume from receiver partial (partial kept, READY offset), BT
+  link kept. BT drop closes Wi-Fi; existing auto-reconnect + resume applies.
+  Log/status say which transport was used ("via Wi-Fi" / "via Bluetooth").
+- Manifest: INTERNET + ACCESS_NETWORK_STATE (normal permissions).
+- Repo NOT updated (Cat: skip repo until stable).
+- NOT device-verified: needs Cat's two-device test — same Wi-Fi both devices
+  (expect "Wi-Fi transfer ready" + fast send), then Wi-Fi off on one
+  (expect Bluetooth fallback), ideally a larger file/video both ways.
+- Drive Output anyone-with-link: https://drive.google.com/file/d/1BZQxEEkOEYuGF48erJ4bLPav1jiekECt/view?usp=drivesdk (41,470 bytes, size matches local, vc5/0.05, same cert 2ec705bb…, sha256 2dd1ce5e…).
+
+## 0.06 (2026-12-17)
+- Cat spec (~12:30 +08): "Have app work in background". Cat 0.05 test
+  screenshot (~12:29 +08, tablet sending a Kamen Rider My-th montage mp4):
+  "Wi-Fi transfer ready via 10.189.173.148 (verified over Bluetooth)", then
+  "Wi-Fi channel closed: Software caused connection abort", "Wi-Fi transfer
+  dropped … falling back to Bluetooth to resume…", "Disconnected:
+  Connection reset by peer", auto-reconnect attempt 2/6, stuck at 0%.
+  Cat: "Build".
+- Background: new CatboxService foreground service
+  (connectedDevice|dataSync, partial wake lock, persistent notification
+  with live status/progress + Stop) started when the app opens after
+  permissions, so advertising/scanning, the Bluetooth link and transfers
+  keep running app-switched or screen-off. "Background: On/Off" toggle on
+  the main screen (persisted; Off = 0.05 foreground-only behaviour,
+  notification Stop = full teardown for the session, reopening restarts).
+  Activity is singleTask; if Android destroys it while the service runs
+  (swipe from recents), the engine keeps running and a relaunched activity
+  reattaches as its UI instead of starting a second engine.
+  POST_NOTIFICATIONS requested once with the Bluetooth permissions;
+  denying it does not block Bluetooth/background.
+- Wi-Fi drop fixes: low-latency Wi-Fi lock held while connected (Wi-Fi
+  power saving must not drop TCP mid-file), TCP keepalive + 256 KB buffers
+  + 120 s read timeout (half-open channels detected/released), Bluetooth
+  heartbeat ping/pong every 10 s during Wi-Fi transfers so the verified
+  link is never idle, fallback resume race fixed (stale-channel
+  ACK/READY/PROGRESS/DATA/END frames ignored by channel identity;
+  beginReceive resumes the partial even if the old Wi-Fi reader had not
+  noticed the drop and still had the file open; sender tells the peer
+  over Bluetooth to close its Wi-Fi side before Bluetooth fallback),
+  Wi-Fi retried per file instead of disabled for the whole batch,
+  receiver flushes before ACKing progress.
+- Persistence: selected-files list and resumable-partial metadata
+  (name/size/SHA/uri, got = actual bytes on disk on restore) plus
+  last-received file are saved, so even a process kill can resume.
+- Manifest: FOREGROUND_SERVICE + CONNECTED_DEVICE + DATA_SYNC,
+  POST_NOTIFICATIONS, CHANGE_WIFI_STATE; service declared
+  foregroundServiceType connectedDevice|dataSync, launchMode singleTask.
+- Repo NOT updated (Cat: skip repo until stable).
+- NOT device-verified: needs Cat's two-device test — install 0.06 on BOTH
+  (allow notifications), connect, send the montage/large file over Wi-Fi,
+  then switch apps / lock the screen on both and check it completes;
+  also check the notification shows progress, Stop works, and reopening
+  the app reattaches. Honest limit: force-stop / OEM killing the
+  foreground service still stops it (partial resume then applies).
+- Drive Output anyone-with-link: https://drive.google.com/file/d/1KL1l42vciwH810224iyHarIMl8BLJt4k/view?usp=drivesdk (49,662 bytes, size matches local, vc6/0.06, same cert 2ec705bb…, sha256 807fc024…).
+
+## 0.06Stable (2026-12-17)
+- Cat: "Stable the app" (~12:40 +08). Promoted 0.06 to 0.06Stable:
+  rebuilt same code with versionName/title 0.06Stable, vc6, same cert
+  2ec705bb… (updates in place over 0.06), 49,662 bytes, sha256 57d416ce….
+- Creative Suite repo push (orange-catbox/, incl. CatboxService.java) +
+  Drive stable upload: first approval timed out 2026-12-17; Cat approved
+  retry ~16:38 +08. Older Drive APKs left in place (no deletion
+  instruction).
