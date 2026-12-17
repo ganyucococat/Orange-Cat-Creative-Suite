@@ -1,4 +1,4 @@
-"""Orange Cat Shorts 0.03Stable - Windows portable (PySide6).
+"""Orange Cat Shorts 0.04Stable - Windows portable (PySide6).
 Flow mirrors Android 0.02: Select Files -> explorer -> queue -> per video
 trim -> frame pick -> thumbnail editor (+templates) -> review -> render.
 """

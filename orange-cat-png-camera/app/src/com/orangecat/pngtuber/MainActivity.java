@@ -169,6 +169,13 @@ public class MainActivity extends Activity {
     boolean cameraMode, cameraOn, frontCamera, photoMode = true;
     boolean snapshotMode, vlogMode, squareMode, muted;
     android.graphics.Bitmap stillBitmap;
+    // Single-image (still) lock: once Cat manually switches to a still
+    // image it stays until she manually selects a model again. Auto
+    // emote switching (pitch/timer/silent) must not revert it to the
+    // PNGtuber model/emotes on its own.
+    boolean stillImageActive;
+    final android.graphics.Bitmap[] stillStateBitmaps =
+            new android.graphics.Bitmap[4];
     View squareOverlay;
     Button captureButton, videoPhotoButton;
     GradientDrawable captureDrawable;
@@ -179,6 +186,13 @@ public class MainActivity extends Activity {
     android.graphics.Rect activeArray;
     android.hardware.camera2.params.MeteringRectangle focusRegion;
     boolean cameraFacingFront;
+    // Brightness/exposure drag (Settings > General on/off, default on):
+    // drag up/down on the camera feed while the model is not selected
+    // (not in transform) to adjust AE compensation. Up = brighter.
+    boolean brightnessDragOn = true;
+    int exposureCompensation = 0;      // in camera AE steps
+    int exposureMin = 0, exposureMax = 0;
+    float exposureStepEv = 0f;         // EV per step
     boolean animLoopRunning, blinkScheduled, autoResizeCached = true;
     int settingsTab = 0, settingsScrollY = 0;
     String chosenCameraId;
@@ -495,6 +509,9 @@ public class MainActivity extends Activity {
         }
     }
     Bitmap[] activeBitmaps() {
+        // Still lock wins over model/emote state (also covers a DCIM
+        // reload swapping currentModel while Select Model is open).
+        if (stillImageActive && stillBitmap != null) return stillStateBitmaps;
         if (currentModel == null) return null;
         if (currentExpr != null) { ensureExprBitmaps(currentExpr); return currentExpr.bitmaps; }
         ensureBitmaps(currentModel);
@@ -663,7 +680,7 @@ public class MainActivity extends Activity {
         root.setOrientation(LinearLayout.VERTICAL);
         root.setGravity(Gravity.CENTER);
         root.setBackgroundColor(NAVY);
-        root.addView(title("Orange Cat PNG Camera\n0.40Stable"));
+        root.addView(title("Orange Cat PNG Camera\n0.43Stable"));
         root.addView(bigButton("PNGtuber Studio", v -> { cameraMode = false; snapshotMode = false; vlogMode = false; showModelMode(); }, true));
         root.addView(bigButton("PNGtuber Camera", v -> { cameraMode = true; snapshotMode = false; vlogMode = false; photoMode = true; showModelMode(); }));
         root.addView(bigButton("Snapshot", v -> { cameraMode = true; snapshotMode = true; vlogMode = false; cameraOn = true; photoMode = true; showModelMode(); }));
@@ -1361,8 +1378,16 @@ public class MainActivity extends Activity {
     }
 
     void selectModel(Model m) {
+        // Manual model selection is the way back from a single image.
+        stillImageActive = false;
+        hotkeyExpr = null; hotkeyHeld = false; pitchTrigger = false;
         currentModel = m;
         currentExpr = null;
+        // applyStill overwrote this model's state bitmaps with the still;
+        // drop those so ensureBitmaps reloads the real states.
+        if (stillBitmap != null)
+            for (int i = 0; i < 4; i++)
+                if (m.bitmaps[i] == stillBitmap) m.bitmaps[i] = null;
         lastAudioMs = System.currentTimeMillis();
         lastExprSwitchMs = System.currentTimeMillis();
         ensureBitmaps(m);
@@ -1427,7 +1452,12 @@ public class MainActivity extends Activity {
                 if (stillBitmap != null) {
                     if (currentModel == null) { currentModel = new Model(); currentModel.name = "Still Image"; }
                     ensureBitmaps(currentModel);
-                    for (int i = 0; i < 4; i++) currentModel.bitmaps[i] = stillBitmap;
+                    for (int i = 0; i < 4; i++) {
+                        currentModel.bitmaps[i] = stillBitmap;
+                        stillStateBitmaps[i] = stillBitmap;
+                    }
+                    stillImageActive = true;
+                    currentExpr = null; pitchTrigger = false;
                     modelView.setModel(currentModel);
                 }
             }
@@ -1491,6 +1521,15 @@ public class MainActivity extends Activity {
             });
             modelButtons.addView(camBtn);
         }
+        if (cameraMode) {
+            // Gallery icon in the top bar, between Video and Back
+            // (after Camera On/Off in Camera mode, which sits there too).
+            Button galleryBtn = smallButton("\uD83D\uDDBC",
+                    v -> showCapturesGallery());
+            galleryBtn.setTag("galleryBtn");
+            galleryBtn.setTextSize(20);
+            modelButtons.addView(galleryBtn);
+        }
         modelButtons.addView(smallButton("Back", v -> { settingsTab = 0; stopMic(); stopCamera(); showHome(); }));
         if (portraitTop) {
             float wDp = getResources().getDisplayMetrics().widthPixels
@@ -1498,7 +1537,9 @@ public class MainActivity extends Activity {
             float ts = wDp < 360 ? 10 : wDp < 480 ? 12 : 14;
             for (int i = 0; i < modelButtons.getChildCount(); i++) {
                 View c = modelButtons.getChildAt(i);
-                if (c instanceof Button) { ((Button) c).setTextSize(ts); ((Button) c).setSingleLine(true);
+                if (c instanceof Button) { ((Button) c).setTextSize(
+                        "galleryBtn".equals(c.getTag()) ? Math.max(ts, 18) : ts);
+                    ((Button) c).setSingleLine(true);
                     c.setPadding(dp(8), dp(5), dp(8), dp(5)); }
             }
             android.widget.HorizontalScrollView hsv = new android.widget.HorizontalScrollView(this);
@@ -1574,25 +1615,17 @@ public class MainActivity extends Activity {
             capture.setOnClickListener(v -> {
                 if (photoMode) takePhoto(); else toggleRecording();
             });
-            Button gallery = smallButton("\uD83D\uDDBC", v -> showCapturesGallery());
-            gallery.setTextSize(30);
-            if (landscape) {
-                controls.addView(capture);
-                controls.addView(new View(this), new LinearLayout.LayoutParams(1, dp(80)));
-                controls.addView(gallery);
-            } else {
-                controls.addView(new View(this), new LinearLayout.LayoutParams(0, 1, 1));
-                controls.addView(capture);
-                controls.addView(new View(this), new LinearLayout.LayoutParams(0, 1, 1));
-                controls.addView(gallery);
-            }
+            // Shutter alone and centred (gallery moved to the top bar):
+            // bottom-centre in portrait, right-centre in landscape.
+            controls.addView(capture);
             FrameLayout.LayoutParams clp = new FrameLayout.LayoutParams(
                     landscape ? ViewGroup.LayoutParams.WRAP_CONTENT
                             : ViewGroup.LayoutParams.MATCH_PARENT,
                     ViewGroup.LayoutParams.WRAP_CONTENT);
             clp.gravity = landscape ? Gravity.END | Gravity.CENTER_VERTICAL
                     : Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL;
-            clp.setMargins(dp(16), dp(40), dp(16), dp(48));
+            if (landscape) clp.setMargins(dp(16), 0, dp(16), 0);
+            else clp.setMargins(dp(16), dp(40), dp(16), dp(48));
             controls.setLayoutParams(clp);
             root.addView(controls);
             if (cameraOn) startCamera();
@@ -1766,6 +1799,19 @@ public class MainActivity extends Activity {
                 Float mz = ch.get(android.hardware.camera2.CameraCharacteristics
                         .SCALER_AVAILABLE_MAX_DIGITAL_ZOOM);
                 maxDigitalZoom = mz == null ? 1f : Math.max(1f, mz);
+                android.util.Range<Integer> aeRange = ch.get(
+                        android.hardware.camera2.CameraCharacteristics
+                        .CONTROL_AE_COMPENSATION_RANGE);
+                if (aeRange != null) {
+                    exposureMin = aeRange.getLower();
+                    exposureMax = aeRange.getUpper();
+                } else { exposureMin = 0; exposureMax = 0; }
+                android.util.Rational aeStep = ch.get(
+                        android.hardware.camera2.CameraCharacteristics
+                        .CONTROL_AE_COMPENSATION_STEP);
+                exposureStepEv = aeStep == null ? 0f : aeStep.floatValue();
+                exposureCompensation = Math.max(exposureMin,
+                        Math.min(exposureMax, exposureCompensation));
                 Integer facingActual = ch.get(android.hardware.camera2
                         .CameraCharacteristics.LENS_FACING);
                 cameraFacingFront = facingActual != null && facingActual
@@ -1847,6 +1893,13 @@ public class MainActivity extends Activity {
                         .SCALER_CROP_REGION,
                         new android.graphics.Rect(left, top, left + cw, top + chh));
             }
+            previewBuilder.set(android.hardware.camera2.CaptureRequest
+                    .CONTROL_AE_MODE, android.hardware.camera2
+                    .CaptureRequest.CONTROL_AE_MODE_ON);
+            previewBuilder.set(android.hardware.camera2.CaptureRequest
+                    .CONTROL_AE_EXPOSURE_COMPENSATION,
+                    brightnessDragOn ? Math.max(exposureMin,
+                            Math.min(exposureMax, exposureCompensation)) : 0);
             if (focusRegion != null) {
                 previewBuilder.set(android.hardware.camera2.CaptureRequest
                         .CONTROL_AF_MODE, android.hardware.camera2
@@ -1913,6 +1966,22 @@ public class MainActivity extends Activity {
     void autoFocusCamera() {
         focusRegion = null;
         applyCameraControls(false);
+    }
+
+    boolean exposureDragSupported() {
+        return brightnessDragOn && cameraMode && cameraOn
+                && exposureMax > exposureMin;
+    }
+
+    void setExposureCompensation(int steps) {
+        int clamped = Math.max(exposureMin, Math.min(exposureMax, steps));
+        if (clamped == exposureCompensation) return;
+        exposureCompensation = clamped;
+        applyCameraControls(false);
+    }
+
+    float exposureEv() {
+        return exposureCompensation * exposureStepEv;
     }
 
     // Camera bitmap matching the on-screen preview. TextureView.getBitmap
@@ -2283,6 +2352,10 @@ public class MainActivity extends Activity {
         if (bmp == null) { toast("Could not load image"); return; }
         prefs.edit().putString("snapshotStillUri", uri.toString()).apply();
         stillBitmap = bmp;
+        for (int i = 0; i < 4; i++) stillStateBitmaps[i] = bmp;
+        stillImageActive = true;
+        currentExpr = null;
+        hotkeyExpr = null; hotkeyHeld = false; pitchTrigger = false;
         if (currentModel == null) {
             currentModel = new Model();
             currentModel.name = "Still Image";
@@ -3007,6 +3080,7 @@ public class MainActivity extends Activity {
         sb.append("chosenMicKey=").append(chosenMicKey == null ? "" : chosenMicKey.replace("\n", " ")).append("\n");
         sb.append("chosenMicName=").append(chosenMicName == null ? "" : chosenMicName.replace("\n", " ")).append("\n");
         sb.append("modelChangeSeconds=").append(modelChangeSeconds).append("\n");
+        sb.append("brightnessDragOn=").append(brightnessDragOn ? 1 : 0).append("\n");
         sb.append("lastModel=").append(currentModel == null ? "" : currentModel.name).append("\n");
         sb.append("lastScene=").append(prefs.getString("lastScene", "")).append("\n");
         sb.append("scenes=").append(prefs.getString("scenes", "").replace("\n", "\\n")).append("\n");
@@ -3053,6 +3127,7 @@ public class MainActivity extends Activity {
             if (kv.containsKey("chosenMicKey")) chosenMicKey = kv.get("chosenMicKey").isEmpty() ? null : kv.get("chosenMicKey");
             if (kv.containsKey("chosenMicName")) chosenMicName = kv.get("chosenMicName").isEmpty() ? null : kv.get("chosenMicName");
             if (kv.containsKey("modelChangeSeconds")) modelChangeSeconds = Integer.parseInt(kv.get("modelChangeSeconds"));
+            if (kv.containsKey("brightnessDragOn")) brightnessDragOn = "1".equals(kv.get("brightnessDragOn"));
             if (kv.containsKey("lastScene") && !kv.get("lastScene").isEmpty())
                 prefs.edit().putString("lastScene", kv.get("lastScene")).apply();
             if (kv.containsKey("scenes") && !kv.get("scenes").isEmpty())
@@ -3119,6 +3194,7 @@ public class MainActivity extends Activity {
         modelChangeSeconds = prefs.getInt("modelChangeSeconds", 5);
         frontCamera = prefs.getBoolean("frontCamera", false);
         squareMode = prefs.getBoolean("squareMode", false);
+        brightnessDragOn = prefs.getBoolean("brightnessDragOn", true);
         chosenMicKey = prefs.getString("chosenMicKey", null);
         chosenMicName = prefs.getString("chosenMicName", null);
         recordDirUri = prefs.getString("recordDirUri", null);
@@ -3173,7 +3249,8 @@ public class MainActivity extends Activity {
                 .putString("bgImageName", bgImageName)
                 .putFloat("bgScale", bgScale)
                 .putFloat("bgOffX", bgOffX)
-                .putFloat("bgOffY", bgOffY).apply();
+                .putFloat("bgOffY", bgOffY)
+                .putBoolean("brightnessDragOn", brightnessDragOn).apply();
     }
 
     void startAnimLoop() {
@@ -3452,6 +3529,9 @@ public class MainActivity extends Activity {
     // with no audio, switch to the Silent Mode emote; talking returns to Main.
     void tickExpressions() {
         if (currentModel == null) return;
+        // Single image stays until Cat manually selects a model again:
+        // pitch/timer/silent auto-switching must not revert it.
+        if (stillImageActive) { pitchTrigger = false; return; }
         long now = System.currentTimeMillis();
         // hotkey-triggered emote overwrites auto
         if (hotkeyExpr != null || hotkeyHeld) {
@@ -3507,6 +3587,7 @@ public class MainActivity extends Activity {
     }
 
     void triggerHotkey(Hotkey h, boolean longPress) {
+        if (stillImageActive) return; // manual model select exits still
         long now = System.currentTimeMillis();
         Expression target = null;
         if (h.emote != null && !h.emote.isEmpty() && !"Main".equals(h.emote)
@@ -4298,6 +4379,14 @@ public class MainActivity extends Activity {
                         }).show();
                 } catch (Exception e) { toast("No cameras found"); }
             }));
+            root.addView(settingRow("Brightness",
+                    "Drag up/down on camera to adjust exposure",
+                    brightnessDragOn, (b, c) -> {
+                        brightnessDragOn = c;
+                        if (!c) exposureCompensation = 0;
+                        saveSettings();
+                        applyCameraControls(false);
+                    }));
             root.addView(bigButton("Mic: " + micSettingLabel(), v -> {
                 java.util.List<AudioDeviceInfo> devs = micDevices();
                 String[] labels = new String[devs.size() + 1];
@@ -4409,6 +4498,11 @@ public class MainActivity extends Activity {
         int dragMode; // 0 none, 1 move, 2 corner, 3 edgeX, 4 edgeY, 5 rotate
         float lastX, lastY, startAngle, startRotation, startDist, startScaleX, startScaleY, pinchDist;
         float focusRingX = -1, focusRingY; long focusRingUntil;
+        // brightness/exposure drag state
+        boolean exposureTouchEligible, exposureDragging;
+        float exposureStartX, exposureStartY;
+        int exposureStartSteps;
+        long exposureIndicatorUntil;
 
         ModelView(Context ctx) {
             super(ctx);
@@ -4540,6 +4634,55 @@ public class MainActivity extends Activity {
                 ring.setShadowLayer(dp(3), 0, 0, Color.BLACK);
                 canvas.drawCircle(focusRingX, focusRingY, dp(34), ring);
             }
+            if (exposureDragSupported()
+                    && System.currentTimeMillis() < exposureIndicatorUntil) {
+                // Vertical brightness level on the right edge while
+                // dragging (and briefly after): top = brightest.
+                float trackX = getWidth() - dp(36);
+                float trackTop = getHeight() * 0.28f;
+                float trackBottom = getHeight() * 0.72f;
+                float frac = exposureMax > exposureMin
+                        ? (float) (exposureCompensation - exposureMin)
+                                / (exposureMax - exposureMin) : 0.5f;
+                float knobY = trackBottom - frac * (trackBottom - trackTop);
+                Paint track = new Paint(Paint.ANTI_ALIAS_FLAG);
+                track.setStyle(Paint.Style.STROKE);
+                track.setStrokeWidth(dp(4));
+                track.setStrokeCap(Paint.Cap.ROUND);
+                track.setColor(Color.argb(140, 255, 255, 255));
+                track.setShadowLayer(dp(3), 0, 0, Color.BLACK);
+                canvas.drawLine(trackX, trackTop, trackX, trackBottom, track);
+                Paint knob = new Paint(Paint.ANTI_ALIAS_FLAG);
+                knob.setStyle(Paint.Style.FILL);
+                knob.setColor(Color.WHITE);
+                knob.setShadowLayer(dp(3), 0, 0, Color.BLACK);
+                canvas.drawCircle(trackX, knobY, dp(11), knob);
+                Paint label = new Paint(Paint.ANTI_ALIAS_FLAG);
+                label.setColor(Color.WHITE);
+                label.setTextSize(dp(15));
+                label.setTypeface(Typeface.DEFAULT_BOLD);
+                label.setTextAlign(Paint.Align.CENTER);
+                label.setShadowLayer(dp(3), 0, 0, Color.BLACK);
+                // small sun mark above the track (drawn, no glyph reliance)
+                float sunY = trackTop - dp(20);
+                Paint sun = new Paint(Paint.ANTI_ALIAS_FLAG);
+                sun.setStyle(Paint.Style.STROKE);
+                sun.setStrokeWidth(dp(2));
+                sun.setColor(Color.WHITE);
+                sun.setShadowLayer(dp(3), 0, 0, Color.BLACK);
+                canvas.drawCircle(trackX, sunY, dp(5), sun);
+                for (int i = 0; i < 8; i++) {
+                    double a = i * Math.PI / 4;
+                    canvas.drawLine(
+                            trackX + (float) Math.cos(a) * dp(8),
+                            sunY + (float) Math.sin(a) * dp(8),
+                            trackX + (float) Math.cos(a) * dp(11),
+                            sunY + (float) Math.sin(a) * dp(11), sun);
+                }
+                float ev = exposureEv();
+                canvas.drawText(String.format(Locale.US, "%+.1f", ev),
+                        trackX, trackBottom + dp(24), label);
+            }
         }
 
         // Green backdrop + model only. Used by the screen and by internal
@@ -4664,8 +4807,64 @@ public class MainActivity extends Activity {
         @Override public boolean onTouchEvent(MotionEvent e) {
             if (getParent() != null) getParent().requestDisallowInterceptTouchEvent(true);
             scaleGestures.onTouchEvent(e);
-            if (e.getPointerCount() > 1) return true;
+            if (e.getPointerCount() > 1) {
+                // Pinch zoom / model pinch takes over from exposure drag.
+                exposureTouchEligible = false;
+                exposureDragging = false;
+                return true;
+            }
             gestures.onTouchEvent(e);
+            // Brightness/exposure: vertical drag on the camera feed while
+            // the model is not selected (not in transform). A plain tap
+            // still focuses and double-tap outside still returns to auto
+            // focus, because this only engages past a movement threshold.
+            // Allowed while recording so brightness can be adjusted live.
+            switch (e.getActionMasked()) {
+                case MotionEvent.ACTION_DOWN:
+                    exposureTouchEligible = exposureDragSupported() && !editing;
+                    exposureDragging = false;
+                    exposureStartX = e.getX();
+                    exposureStartY = e.getY();
+                    exposureStartSteps = exposureCompensation;
+                    break;
+                case MotionEvent.ACTION_MOVE:
+                    if (exposureTouchEligible && !editing) {
+                        float dx = e.getX() - exposureStartX;
+                        float dy = e.getY() - exposureStartY;
+                        if (!exposureDragging
+                                && Math.abs(dy) > dp(24)
+                                && Math.abs(dy) > Math.abs(dx) * 1.5f) {
+                            exposureDragging = true;
+                        }
+                        if (exposureDragging) {
+                            // Full-height drag spans the whole AE range;
+                            // from centre, half a screen reaches an end.
+                            float range = exposureMax - exposureMin;
+                            float frac = getHeight() > 0
+                                    ? -dy / getHeight() : 0f;
+                            setExposureCompensation(exposureStartSteps
+                                    + Math.round(frac * range));
+                            exposureIndicatorUntil =
+                                    System.currentTimeMillis() + 900;
+                            invalidate();
+                            return true;
+                        }
+                    }
+                    break;
+                case MotionEvent.ACTION_UP:
+                case MotionEvent.ACTION_CANCEL:
+                    if (exposureDragging) {
+                        exposureDragging = false;
+                        exposureTouchEligible = false;
+                        exposureIndicatorUntil =
+                                System.currentTimeMillis() + 900;
+                        invalidate();
+                        ui.postDelayed(() -> invalidate(), 950);
+                        return true;
+                    }
+                    exposureTouchEligible = false;
+                    break;
+            }
             if (model == null || recording) return true;
             if (editing && e.getPointerCount() == 2) {
                 float dx = e.getX(0) - e.getX(1), dy = e.getY(0) - e.getY(1);

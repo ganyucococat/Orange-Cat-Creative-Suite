@@ -17,7 +17,7 @@ import org.json.*;
 import java.io.*;
 import java.util.*;
 
-// Orange Cat Thumbnail Maker 0.10
+// Orange Cat Thumbnail Maker 0.12
 public class MainActivity extends Activity {
     static final int ORANGE=Color.rgb(255,121,0), DARK=Color.rgb(23,16,46),
         GREY=Color.rgb(58,58,64), LGREY=Color.rgb(210,210,215),
@@ -74,6 +74,7 @@ public class MainActivity extends Activity {
         String name="", uri="";
         float cx=.5f, cy=.5f, w=1f, h=1f, rotation=0, opacity=1f, aspect=.5625f;
         boolean visible=true;
+        boolean locked=false;
         Fx fx=new Fx();
         Bitmap bmp;
     }
@@ -90,6 +91,7 @@ public class MainActivity extends Activity {
         float cx=.5f, cy=.5f, w=.5f, h=.5f, rotation=0, opacity=1f, aspect=.5625f;
         boolean fixed=false;
         boolean visible=true;
+        boolean locked=false;
         Fx fx=new Fx();
         ArrayList<Inner> inners=new ArrayList<>(); int innerSel=-1;
         ArrayList<String> gallery=new ArrayList<>(); int galleryChosen=-1;
@@ -101,6 +103,10 @@ public class MainActivity extends Activity {
     ArrayList<Layer> layers=new ArrayList<>(); // 0 topmost
     Layer selected, transform, replaceTarget, pickTarget;
     int transformInner=-1;
+    // Undo/redo: snapshots of the layer list (JSON), up to 10 actions.
+    final ArrayList<String> undoStack=new ArrayList<>(), redoStack=new ArrayList<>();
+    String historyCurrent=null; Runnable historyPending=null;
+    Button undoBtn, redoBtn;
     FrameLayout canvas, canvasWrap; LinearLayout layerList, propsInner;
     LinearLayout editorLeft; ScrollView propsScroll; View splitDivider;
     Layer lastPropsLayer;
@@ -118,12 +124,82 @@ public class MainActivity extends Activity {
         root=new FrameLayout(this); setContentView(root);
         showMenu();
     }
+    public boolean dispatchKeyEvent(KeyEvent e){
+        if(screen.equals("editor")&&e.getAction()==KeyEvent.ACTION_DOWN
+                &&(e.isCtrlPressed()||e.isMetaPressed())){
+            if(e.getKeyCode()==KeyEvent.KEYCODE_Z){
+                if(e.isShiftPressed()) redoAction(); else undoAction();
+                return true;
+            }
+            if(e.getKeyCode()==KeyEvent.KEYCODE_Y){ redoAction(); return true; }
+        }
+        return super.dispatchKeyEvent(e);
+    }
     public void onBackPressed(){
         if(screen.equals("editor")) editorBack();
         else if(screen.equals("video")) showEditor();
         else super.onBackPressed();
     }
     int dp(float v){ return (int)(v*getResources().getDisplayMetrics().density); }
+
+    // ---- Ghost drag (Google Drive style): lifted semi-transparent copy
+    // of the row follows the finger, original row stays as a faded
+    // placeholder gap, sibling rows shift to open the target slot. ----
+    ImageView ghostView; java.util.List<View> ghostRows;
+    int ghostFrom=-1,ghostCur=-1,ghostRowH; float ghostStartRawY;
+    void ghostStart(View row,float rawY){
+        ghostEnd();
+        if(row==null||row.getWidth()==0||!(row.getParent() instanceof ViewGroup)) return;
+        ViewGroup parent=(ViewGroup)row.getParent();
+        int pos=parent.indexOfChild(row),a=pos,b=pos;
+        while(a>0&&parent.getChildAt(a-1) instanceof LinearLayout) a--;
+        while(b<parent.getChildCount()-1&&parent.getChildAt(b+1) instanceof LinearLayout) b++;
+        ghostRows=new ArrayList<>();
+        for(int i=a;i<=b;i++) ghostRows.add(parent.getChildAt(i));
+        ghostFrom=ghostCur=pos-a;
+        ghostRowH=row.getHeight()+dp(6);
+        if(ghostRows.size()>1){
+            int o=ghostFrom+1<ghostRows.size()?ghostFrom+1:ghostFrom-1;
+            int d=Math.abs(ghostRows.get(o).getTop()-row.getTop());
+            if(d>0) ghostRowH=d;
+        }
+        Bitmap bmp=Bitmap.createBitmap(row.getWidth(),row.getHeight(),Bitmap.Config.ARGB_8888);
+        row.draw(new Canvas(bmp));
+        ghostView=new ImageView(this);
+        ghostView.setImageBitmap(bmp); ghostView.setAlpha(.78f);
+        ghostView.setElevation(dp(16));
+        ghostView.setScaleX(1.02f); ghostView.setScaleY(1.02f);
+        View decor=getWindow().getDecorView();
+        int[] loc=new int[2],dloc=new int[2];
+        row.getLocationInWindow(loc); decor.getLocationInWindow(dloc);
+        FrameLayout.LayoutParams lp=new FrameLayout.LayoutParams(row.getWidth(),row.getHeight());
+        lp.leftMargin=loc[0]-dloc[0]; lp.topMargin=loc[1]-dloc[1];
+        ((ViewGroup)decor).addView(ghostView,lp);
+        ghostStartRawY=rawY;
+        row.setAlpha(.28f);
+    }
+    void ghostMove(float rawY,int curIdx){
+        if(ghostView==null||ghostRows==null) return;
+        ghostView.setTranslationY(rawY-ghostStartRawY);
+        int cur=Math.max(0,Math.min(ghostRows.size()-1,curIdx));
+        if(cur==ghostCur) return;
+        ghostCur=cur;
+        for(int i=0;i<ghostRows.size();i++){
+            float ty=0;
+            if(i==ghostFrom) ty=(ghostCur-ghostFrom)*ghostRowH;
+            else if(ghostFrom<ghostCur&&i>ghostFrom&&i<=ghostCur) ty=-ghostRowH;
+            else if(ghostCur<ghostFrom&&i>=ghostCur&&i<ghostFrom) ty=ghostRowH;
+            ghostRows.get(i).animate().translationY(ty).setDuration(150).start();
+        }
+    }
+    void ghostEnd(){
+        if(ghostView!=null&&ghostView.getParent() instanceof ViewGroup)
+            ((ViewGroup)ghostView.getParent()).removeView(ghostView);
+        ghostView=null;
+        if(ghostRows!=null) for(View v:ghostRows){
+            v.animate().cancel(); v.setTranslationY(0); v.setAlpha(1f); }
+        ghostRows=null; ghostFrom=ghostCur=-1;
+    }
     TextView tv(String s,float sz,int col,boolean bold){
         TextView t=new TextView(this); t.setText(s); t.setTextSize(sz); t.setTextColor(col);
         if(bold) t.setTypeface(Typeface.DEFAULT_BOLD); return t;
@@ -166,7 +242,90 @@ public class MainActivity extends Activity {
         parent.addView(tv(hint,13,Color.DKGRAY,false));
         EditText e=new EditText(this); e.setText(val); e.setSingleLine(true); parent.addView(e); return e;
     }
-    void markDirty(){ dirty=true; }
+    void markDirty(){
+        dirty=true;
+        // Capture the action into undo history, coalescing a burst of
+        // changes (slider drag, typing, transform) into one action.
+        if(historyPending!=null) ui.removeCallbacks(historyPending);
+        historyPending=this::commitHistory;
+        ui.postDelayed(historyPending,600);
+        // Undo is usable straight away: pressing it commits first.
+        if(undoBtn!=null){ undoBtn.setEnabled(true); undoBtn.setAlpha(1f); }
+        if(redoBtn!=null){ redoBtn.setEnabled(false); redoBtn.setAlpha(.45f); }
+    }
+    String historySnapshot(){
+        try{
+            JSONObject o=new JSONObject();
+            o.put("sel",selected==null?-1:layers.indexOf(selected));
+            JSONArray ls=new JSONArray();
+            for(Layer l:layers) ls.put(layerToJson(l));
+            o.put("layers",ls);
+            return o.toString();
+        }catch(Exception e){ return ""; }
+    }
+    void resetHistory(){
+        if(historyPending!=null){ ui.removeCallbacks(historyPending); historyPending=null; }
+        undoStack.clear(); redoStack.clear();
+        historyCurrent=historySnapshot();
+        updateUndoButtons();
+    }
+    void commitHistory(){
+        historyPending=null;
+        String snap=historySnapshot();
+        if(historyCurrent==null){ historyCurrent=snap; }
+        else if(!snap.equals(historyCurrent)){
+            undoStack.add(historyCurrent);
+            while(undoStack.size()>10) undoStack.remove(0); // keep last 10 actions
+            redoStack.clear();
+            historyCurrent=snap;
+        }
+        updateUndoButtons();
+    }
+    void updateUndoButtons(){
+        if(undoBtn!=null){
+            boolean can=!undoStack.isEmpty()||historyPending!=null;
+            undoBtn.setEnabled(can); undoBtn.setAlpha(can?1f:.45f);
+        }
+        if(redoBtn!=null){
+            boolean can=!redoStack.isEmpty();
+            redoBtn.setEnabled(can); redoBtn.setAlpha(can?1f:.45f);
+        }
+    }
+    void restoreHistory(String snap){
+        try{
+            JSONObject o=new JSONObject(snap);
+            JSONArray ls=o.optJSONArray("layers");
+            layers.clear(); transform=null; transformInner=-1;
+            if(ls!=null) for(int i=0;i<ls.length();i++){
+                JSONObject lo=ls.optJSONObject(i);
+                if(lo!=null) layers.add(layerFromJson(lo));
+            }
+            int sel=o.optInt("sel",-1);
+            selected=(sel>=0&&sel<layers.size())?layers.get(sel):
+                (layers.isEmpty()?null:layers.get(0));
+            dirty=true;
+            rebuildCanvas(); refreshLayers(); refreshProps();
+        }catch(Exception e){ toast("Undo failed"); }
+        updateUndoButtons();
+    }
+    void undoAction(){
+        if(historyPending!=null){ ui.removeCallbacks(historyPending); commitHistory(); }
+        if(undoStack.isEmpty()){ toast("Nothing to undo"); updateUndoButtons(); return; }
+        redoStack.add(historyCurrent);
+        while(redoStack.size()>10) redoStack.remove(0);
+        historyCurrent=undoStack.remove(undoStack.size()-1);
+        restoreHistory(historyCurrent);
+        toast("Undo");
+    }
+    void redoAction(){
+        if(historyPending!=null){ ui.removeCallbacks(historyPending); commitHistory(); }
+        if(redoStack.isEmpty()){ toast("Nothing to redo"); updateUndoButtons(); return; }
+        undoStack.add(historyCurrent);
+        while(undoStack.size()>10) undoStack.remove(0);
+        historyCurrent=redoStack.remove(redoStack.size()-1);
+        restoreHistory(historyCurrent);
+        toast("Redo");
+    }
 
     // ---------- project store ----------
     JSONArray projects(){
@@ -180,7 +339,7 @@ public class MainActivity extends Activity {
             o.put("type",l.type); o.put("name",l.name); o.put("uri",l.uri);
             o.put("cx",l.cx); o.put("cy",l.cy); o.put("w",l.w); o.put("h",l.h);
             o.put("rotation",l.rotation); o.put("opacity",l.opacity); o.put("aspect",l.aspect);
-            o.put("fixed",l.fixed); o.put("visible",l.visible);
+            o.put("fixed",l.fixed); o.put("visible",l.visible); o.put("locked",l.locked);
             o.put("text",l.text); o.put("font",l.font);
             o.put("textColor",l.textColor); o.put("textSize",l.textSize);
             o.put("bold",l.bold); o.put("italic",l.italic); o.put("align",l.align);
@@ -192,7 +351,7 @@ public class MainActivity extends Activity {
                 io.put("name",in.name); io.put("uri",in.uri);
                 io.put("cx",in.cx); io.put("cy",in.cy); io.put("w",in.w); io.put("h",in.h);
                 io.put("rotation",in.rotation); io.put("opacity",in.opacity); io.put("aspect",in.aspect);
-                io.put("visible",in.visible); io.put("fx",in.fx.toJson());
+                io.put("visible",in.visible); io.put("locked",in.locked); io.put("fx",in.fx.toJson());
                 ins.put(io); }
             o.put("inners",ins); o.put("innerSel",l.innerSel);
             JSONArray g=new JSONArray(); for(String u:l.gallery) g.put(u);
@@ -220,6 +379,7 @@ public class MainActivity extends Activity {
         l.rotation=(float)o.optDouble("rotation",0); l.opacity=(float)o.optDouble("opacity",1);
         l.aspect=(float)o.optDouble("aspect",.5625); l.fixed=o.optBoolean("fixed");
         l.visible=o.optBoolean("visible",true);
+        l.locked=o.optBoolean("locked",false);
         l.text=o.optString("text","Your Text"); l.font=o.optString("font","Default");
         l.textColor=o.optInt("textColor",Color.WHITE);
         l.textSize=(float)o.optDouble("textSize",140);
@@ -238,6 +398,7 @@ public class MainActivity extends Activity {
             in.opacity=(float)io.optDouble("opacity",1);
             in.aspect=(float)io.optDouble("aspect",.5625);
             in.visible=io.optBoolean("visible",true);
+            in.locked=io.optBoolean("locked",false);
             in.fx=Fx.fromJson(io.optJSONObject("fx"));
             l.inners.add(in); }
         l.innerSel=o.optInt("innerSel",l.inners.isEmpty()?-1:0);
@@ -277,7 +438,7 @@ public class MainActivity extends Activity {
         LinearLayout m=col(); m.setPadding(dp(24),dp(16),dp(24),dp(16));
         TextView title=tv("🐱  Orange Cat Thumbnail Maker",28,ORANGE,true);
         m.addView(title);
-        m.addView(tv("0.10 — tap a project to open",13,LGREY,false));
+        m.addView(tv("0.12 — tap a project to open",13,LGREY,false));
         LinearLayout menuBtns=row();
         Button create=btn("+ Create New Project",v->createDialog());
         menuBtns.addView(create,lp(dp(340),dp(60),0));
@@ -424,6 +585,7 @@ public class MainActivity extends Activity {
                     "Thumbnail":name.getText().toString().trim();
                 canvasW=cw; canvasH=ch; projectIndex=-1;
                 layers.clear(); selected=null; transform=null; dirty=true;
+                resetHistory();
                 commitProject(); showEditor();
             }).setNegativeButton("Cancel",null).show();
     }
@@ -440,6 +602,7 @@ public class MainActivity extends Activity {
         if(ls!=null) for(int i=0;i<ls.length();i++){
             JSONObject o=ls.optJSONObject(i); if(o!=null) layers.add(layerFromJson(o)); }
         if(!layers.isEmpty()) selected=layers.get(0);
+        resetHistory();
         return true;
     }
 
@@ -518,6 +681,15 @@ public class MainActivity extends Activity {
         lh.setPadding(0,dp(12),0,dp(6)); right.addView(lh);
         ScrollView sv=new ScrollView(this); layerList=col(); sv.addView(layerList);
         right.addView(sv,lp(-1,0,1));
+        LinearLayout ur=row();
+        undoBtn=btn("↩ Undo",v->undoAction());
+        redoBtn=btn("Redo ↪",v->redoAction());
+        LinearLayout.LayoutParams up=lp(0,dp(54),1);
+        up.rightMargin=dp(8); up.topMargin=dp(8);
+        LinearLayout.LayoutParams rdp=lp(0,dp(54),1); rdp.topMargin=dp(8);
+        ur.addView(undoBtn,up); ur.addView(redoBtn,rdp);
+        right.addView(ur);
+        updateUndoButtons();
         main.addView(right,rp);
         root.addView(main,new FrameLayout.LayoutParams(-1,-1));
         canvasWrap.post(this::fitCanvasToWrap);
@@ -1139,6 +1311,14 @@ public class MainActivity extends Activity {
         v.setOnTouchListener((view,e)->{ gd.onTouchEvent(e); return true; });
     }
     void enterTransform(Layer l,int innerIdx){
+        if(l.locked){
+            toast(l.name+" is locked. Tap 🔓 in Layers to unlock.");
+            selected=l; refreshLayers(); refreshProps(); return;
+        }
+        if(innerIdx>=0&&innerIdx<l.inners.size()&&l.inners.get(innerIdx).locked){
+            toast(l.inners.get(innerIdx).name+" is locked. Tap 🔓 to unlock.");
+            selected=l; l.innerSel=innerIdx; refreshLayers(); refreshProps(); return;
+        }
         if(innerIdx<0&&(l.type.equals("window")||l.type.equals("gallery"))&&l.fixed){
             toast(l.name+" is fixed. Unfix it in Properties to move/resize.");
             selected=l; refreshLayers(); refreshProps(); return;
@@ -1318,7 +1498,7 @@ public class MainActivity extends Activity {
             r.setPadding(dp(6),dp(4),dp(6),dp(4));
             r.setBackground(roundBg(l==transform?ORANGE:(l==selected?ROWSEL:ROW),14));
             TextView name=tv(layerIcon(l)+l.name+
-                ((l.type.equals("window")||l.type.equals("gallery"))&&l.fixed?" 🔒":""),
+                ((l.type.equals("window")||l.type.equals("gallery"))&&l.fixed?" (fixed)":""),
                 15,l.visible?Color.WHITE:Color.GRAY,l==selected);
             name.setPadding(dp(6),dp(10),dp(6),dp(10));
             GestureDetector gd=new GestureDetector(this,new GestureDetector.SimpleOnGestureListener(){
@@ -1332,7 +1512,8 @@ public class MainActivity extends Activity {
             });
             final float[] startY=new float[1]; final boolean[] dragging=new boolean[1];
             name.setOnLongClickListener(view->{
-                dragging[0]=true;
+                if(l.locked){ toast(l.name+" is locked"); return true; }
+                dragging[0]=true; ghostStart(r,startY[0]);
                 if(view.getParent()!=null)
                     view.getParent().requestDisallowInterceptTouchEvent(true);
                 toast("Drag up/down to rearrange"); return true;
@@ -1349,12 +1530,12 @@ public class MainActivity extends Activity {
                     while(dy>dp(40)&&idx<layers.size()-1){
                         Collections.swap(layers,idx,idx+1);
                         idx++; dy-=dp(40); startY[0]+=dp(40); }
-                    r.setAlpha(.75f);
+                    ghostMove(e.getRawY(),idx);
                     return true;
                 }
                 if(e.getAction()==MotionEvent.ACTION_UP
                         ||e.getAction()==MotionEvent.ACTION_CANCEL){
-                    if(dragging[0]){ dragging[0]=false; markDirty();
+                    if(dragging[0]){ dragging[0]=false; ghostEnd(); markDirty();
                         rebuildCanvas(); refreshLayers(); }
                 }
                 return false;
@@ -1368,6 +1549,15 @@ public class MainActivity extends Activity {
                 toast(l.visible?"Layer shown":"Layer hidden"); });
             LinearLayout.LayoutParams eyep=lp(dp(52),dp(46),0); eyep.rightMargin=dp(6);
             r.addView(eye,eyep);
+            Button lock=smallBtn(l.locked?"🔒":"🔓",v->{
+                l.locked=!l.locked; markDirty();
+                if(l.locked&&transform==l){ transform=null; transformInner=-1;
+                    if(overlay!=null) overlay.setVisibility(View.GONE); }
+                rebuildCanvas(); refreshLayers(); refreshProps();
+                toast(l.locked?"Layer locked":"Layer unlocked"); });
+            lock.setContentDescription(l.locked?"Unlock layer":"Lock layer");
+            LinearLayout.LayoutParams lockp=lp(dp(52),dp(46),0); lockp.rightMargin=dp(6);
+            r.addView(lock,lockp);
             Button ham=smallBtn("☰",v->layerMenu(l));
             r.addView(ham,lp(dp(52),dp(46),0));
             LinearLayout.LayoutParams p=lp(-1,-2,0); p.bottomMargin=dp(6);
@@ -1375,6 +1565,15 @@ public class MainActivity extends Activity {
         }
     }
     void layerMenu(Layer l){
+        if(l.locked){
+            new AlertDialog.Builder(this).setTitle(l.name+" 🔒")
+                .setItems(new String[]{"Unlock layer"},(d,w)->{
+                    l.locked=false; markDirty();
+                    rebuildCanvas(); refreshLayers(); refreshProps();
+                    toast("Layer unlocked");
+                }).show();
+            return;
+        }
         String[] items=
             new String[]{"Rename","Duplicate","Move up","Move down","Delete"};
         new AlertDialog.Builder(this).setTitle(l.name)
@@ -1422,6 +1621,57 @@ public class MainActivity extends Activity {
             });
     }
 
+    // ---------- reset to normal ----------
+    // Image layers and galleries (not the Window itself); window inner
+    // images reset individually. Everything back to normal: centred,
+    // default size, no rotation, opacity 100%, shown, effects off.
+    float trueAspect(String uri,Bitmap bmp,float fallback){
+        if(bmp!=null&&bmp.getWidth()>0)
+            return (float)bmp.getHeight()/bmp.getWidth();
+        if(uri!=null&&!uri.isEmpty()){
+            Bitmap b=decode(Uri.parse(uri),320);
+            if(b!=null&&b.getWidth()>0) return (float)b.getHeight()/b.getWidth();
+        }
+        return fallback>0?fallback:.5625f;
+    }
+    void resetImageLayer(Layer l){
+        l.opacity=1f; l.visible=true; l.rotation=0; l.cx=.5f; l.cy=.5f;
+        l.aspect=trueAspect(l.uri,l.bmp,l.aspect);
+        sizeFromAspect(l,.5f);
+        l.fx=new Fx();
+        markDirty(); rebuildCanvas(); refreshLayers(); refreshProps();
+        toast("Reset to normal");
+    }
+    void resetGallery(Layer l){
+        ensureGallery(l);
+        l.opacity=1f; l.visible=true; l.rotation=0; l.cx=.5f; l.cy=.5f;
+        l.w=.5f; l.h=.5f; l.aspect=(float)(l.h*canvasH)/(l.w*canvasW);
+        for(int i=0;i<l.galleryFx.size();i++) l.galleryFx.set(i,new Fx());
+        l.bmp=null;
+        markDirty(); rebuildCanvas(); refreshLayers(); refreshProps();
+        toast("Reset to normal");
+    }
+    void resetInnerTransform(Layer win,Inner in){
+        in.rotation=0; in.cx=.5f; in.cy=.5f; in.visible=true;
+        in.aspect=trueAspect(in.uri,in.bmp,in.aspect);
+        float winAspect=(win.h*canvasH)/(win.w*canvasW);
+        in.w=1f; in.h=in.aspect/winAspect;
+        if(in.h<1f){ in.h=1f; in.w=winAspect/in.aspect; }
+    }
+    void resetInner(Layer win,Inner in){
+        in.opacity=1f; in.fx=new Fx();
+        resetInnerTransform(win,in);
+        markDirty(); rebuildCanvas(); refreshProps();
+        toast("Reset to normal");
+    }
+    void disableRecursive(View v){
+        v.setEnabled(false);
+        if(v instanceof ViewGroup){
+            ViewGroup g=(ViewGroup)v;
+            for(int i=0;i<g.getChildCount();i++) disableRecursive(g.getChildAt(i));
+        }
+    }
+
     // ---------- properties ----------
     void refreshProps(){
         if(propsInner==null) return;
@@ -1466,6 +1716,15 @@ public class MainActivity extends Activity {
         else if(l.type.equals("text")) textProps(l);
         else if(l.type.equals("solid"))
             addFxProps(propsInner,l.fx,this::layoutLayers,this::refreshProps);
+        if(l.type.equals("image")||l.type.equals("gallery")){
+            Button reset=smallBtn("Reset",v->{
+                if(l.type.equals("image")) resetImageLayer(l);
+                else resetGallery(l);
+            });
+            LinearLayout.LayoutParams rsp=lp(dp(220),dp(46),0);
+            rsp.topMargin=dp(14);
+            propsInner.addView(reset,rsp);
+        }
         Button del=smallBtn("Remove layer",v->confirm("Delete layer?",
             "Delete \""+l.name+"\"?",()->{
                 layers.remove(l); if(selected==l)selected=null;
@@ -1474,6 +1733,13 @@ public class MainActivity extends Activity {
             }));
         LinearLayout.LayoutParams p=lp(dp(220),dp(46),0); p.topMargin=dp(10);
         propsInner.addView(del,p);
+        if(l.locked){
+            disableRecursive(propsInner);
+            TextView note=tv("🔒 Layer locked — tap 🔓 in Layers to unlock.",
+                14,ORANGE,true);
+            note.setPadding(0,dp(6),0,dp(6));
+            propsInner.addView(note,Math.min(2,propsInner.getChildCount()));
+        }
         if(keepScroll>0&&propsScroll!=null)
             propsScroll.post(()->propsScroll.scrollTo(0,keepScroll));
     }
@@ -1571,12 +1837,66 @@ public class MainActivity extends Activity {
         fontBtn.setTypeface(fontTypeface(l.font,l.bold,l.italic));
         colorProps(propsInner,"Font colour",()->l.textColor,
             c->{ l.textColor=c; },this::layoutLayers,this::refreshProps);
-        TextView sz=tv("Font size: "+Math.round(l.textSize)+" px",14,LGREY,false);
-        propsInner.addView(sz);
+        // Text PT: tap the number to key a size in (not by scrolling);
+        // + / − snap to the next / previous 10 (194 -> 200 -> 210,
+        // 194 -> 190 -> 180).
+        LinearLayout ptRow=row(); ptRow.setGravity(Gravity.CENTER_VERTICAL);
+        ptRow.addView(tv("Text PT",14,LGREY,false));
+        EditText ptField=new EditText(this);
+        ptField.setText(String.valueOf(Math.round(l.textSize)));
+        ptField.setSingleLine(true);
+        ptField.setSelectAllOnFocus(true);
+        ptField.setGravity(Gravity.CENTER);
+        ptField.setTextColor(Color.WHITE); ptField.setTextSize(17);
+        ptField.setBackground(roundStroke(Color.rgb(48,42,70),ORANGE,10));
+        ptField.setPadding(dp(8),dp(6),dp(8),dp(6));
+        ptField.setInputType(android.text.InputType.TYPE_CLASS_NUMBER);
+        ptField.setImeOptions(android.view.inputmethod.EditorInfo.IME_ACTION_DONE);
         SeekBar ss=new SeekBar(this); ss.setMax(400);
         ss.setProgress((int)Math.min(400,l.textSize));
+        java.util.function.IntConsumer applyPt=v->{
+            int nv=Math.max(16,Math.min(400,v));
+            l.textSize=nv;
+            ptField.setText(String.valueOf(nv));
+            ss.setProgress(nv);
+            layoutLayers(); markDirty();
+        };
+        Runnable commitPt=()->{
+            try{ applyPt.accept(Integer.parseInt(
+                ptField.getText().toString().trim())); }
+            catch(Exception ex){
+                ptField.setText(String.valueOf(Math.round(l.textSize))); }
+        };
+        ptField.setOnEditorActionListener((v,actionId,ev)->{
+            commitPt.run(); ptField.clearFocus();
+            android.view.inputmethod.InputMethodManager imm=
+                (android.view.inputmethod.InputMethodManager)
+                getSystemService(INPUT_METHOD_SERVICE);
+            if(imm!=null) imm.hideSoftInputFromWindow(ptField.getWindowToken(),0);
+            return true;
+        });
+        ptField.setOnFocusChangeListener((v,has)->{ if(!has) commitPt.run(); });
+        LinearLayout.LayoutParams ptp=lp(dp(100),dp(50),0);
+        ptp.leftMargin=dp(10); ptp.rightMargin=dp(8);
+        ptRow.addView(ptField,ptp);
+        Button ptMinus=smallBtn("−",v->{
+            commitPt.run();
+            applyPt.accept(((int)Math.ceil(l.textSize/10.0)-1)*10);
+        });
+        Button ptPlus=smallBtn("+",v->{
+            commitPt.run();
+            applyPt.accept(((int)Math.floor(l.textSize/10.0)+1)*10);
+        });
+        LinearLayout.LayoutParams pmp=lp(dp(56),dp(50),0); pmp.rightMargin=dp(8);
+        ptRow.addView(ptMinus,pmp);
+        ptRow.addView(ptPlus,lp(dp(56),dp(50),0));
+        LinearLayout.LayoutParams ptRowP=lp(-1,-2,0);
+        ptRowP.topMargin=dp(8); ptRowP.bottomMargin=dp(4);
+        propsInner.addView(ptRow,ptRowP);
         ss.setOnSeekBarChangeListener(seek(v->{
-            l.textSize=Math.max(16,v); sz.setText("Font size: "+v+" px");
+            l.textSize=Math.max(16,v);
+            if(!ptField.hasFocus())
+                ptField.setText(String.valueOf(Math.round(l.textSize)));
             layoutLayers(); markDirty(); }));
         propsInner.addView(ss);
         LinearLayout br=row();
@@ -1661,21 +1981,22 @@ public class MainActivity extends Activity {
         return out;
     }
     void windowInnerProps(Layer win,Inner in){
-        final Fx work=in.fx.copy();
+        final Fx[] work={in.fx.copy()};
+        final boolean[] pendingReset={false};
         final float[] workOpacity={in.opacity};
         LinearLayout box=col(); box.setPadding(dp(16),dp(10),dp(16),dp(6));
         box.setBackgroundColor(PANEL);
         final ImageView preview=new ImageView(this);
         preview.setScaleType(ImageView.ScaleType.FIT_CENTER);
         preview.setBackgroundColor(Color.rgb(24,24,30));
-        preview.setImageBitmap(innerPreviewBitmap(win,in,work,workOpacity[0]));
+        preview.setImageBitmap(innerPreviewBitmap(win,in,work[0],workOpacity[0]));
         box.addView(preview,lp(-1,dp(260),0));
         ScrollView sv=new ScrollView(this);
         LinearLayout controls=col(); sv.addView(controls);
         box.addView(sv,lp(-1,dp(400),0));
         Runnable refreshPreview=()->
             preview.setImageBitmap(
-                innerPreviewBitmap(win,in,work,workOpacity[0]));
+                innerPreviewBitmap(win,in,work[0],workOpacity[0]));
         // rebuild controls in place (toggle/colour), keep preview live
         final Runnable[] rebuildRef=new Runnable[1];
         rebuildRef[0]=()->{
@@ -1686,7 +2007,15 @@ public class MainActivity extends Activity {
             os.setOnSeekBarChangeListener(seek(v->{
                 workOpacity[0]=v/100f; refreshPreview.run(); }));
             controls.addView(os);
-            addFxProps(controls,work,refreshPreview,rebuildRef[0]);
+            addFxProps(controls,work[0],refreshPreview,rebuildRef[0]);
+            Button reset=smallBtn("Reset",v->{
+                work[0]=new Fx(); workOpacity[0]=1f; pendingReset[0]=true;
+                rebuildRef[0].run();
+                toast("Reset — tap Done to apply");
+            });
+            LinearLayout.LayoutParams rsp=lp(dp(220),dp(46),0);
+            rsp.topMargin=dp(14); rsp.bottomMargin=dp(10);
+            controls.addView(reset,rsp);
             refreshPreview.run();
         };
         rebuildRef[0].run();
@@ -1694,7 +2023,9 @@ public class MainActivity extends Activity {
             .setTitle("Properties — "+in.name)
             .setView(box)
             .setPositiveButton("Done",(d,w)->{
-                in.fx=work; in.opacity=workOpacity[0]; markDirty();
+                in.fx=work[0]; in.opacity=workOpacity[0];
+                if(pendingReset[0]) resetInnerTransform(win,in);
+                markDirty();
                 rebuildCanvas(); refreshProps();
                 toast("Saved "+in.name+" properties");
             })
@@ -1767,7 +2098,8 @@ public class MainActivity extends Activity {
             // swap in list only, no row rebuild mid-drag.
             final float[] startY=new float[1]; final boolean[] dragging=new boolean[1];
             View.OnLongClickListener longDrag=view->{
-                dragging[0]=true; l.innerSel=l.inners.indexOf(in);
+                if(in.locked){ toast(in.name+" is locked"); return true; }
+                dragging[0]=true; l.innerSel=l.inners.indexOf(in); ghostStart(r,startY[0]);
                 if(view.getParent()!=null)
                     view.getParent().requestDisallowInterceptTouchEvent(true);
                 toast("Drag up/down to sort"); return true;
@@ -1784,12 +2116,12 @@ public class MainActivity extends Activity {
                     while(dy>dp(48)&&cur>=0&&cur<l.inners.size()-1){
                         Collections.swap(l.inners,cur,cur+1);
                         cur++; dy-=dp(48); startY[0]+=dp(48); }
-                    l.innerSel=cur; r.setAlpha(.75f);
+                    l.innerSel=cur; ghostMove(e.getRawY(),cur);
                     return true;
                 }
                 if(e.getAction()==MotionEvent.ACTION_UP
                         ||e.getAction()==MotionEvent.ACTION_CANCEL){
-                    if(dragging[0]){ dragging[0]=false; markDirty();
+                    if(dragging[0]){ dragging[0]=false; ghostEnd(); markDirty();
                         rebuildCanvas(); refreshProps(); }
                 }
                 return false;
@@ -1802,6 +2134,16 @@ public class MainActivity extends Activity {
                 toast(in.visible?"Shown":"Hidden"); });
             LinearLayout.LayoutParams eyep=lp(dp(52),dp(46),0); eyep.rightMargin=dp(6);
             r.addView(eye,eyep);
+            Button lock=smallBtn(in.locked?"🔒":"🔓",v->{
+                in.locked=!in.locked; markDirty();
+                if(in.locked&&transform==l&&transformInner==l.inners.indexOf(in)){
+                    transform=null; transformInner=-1;
+                    if(overlay!=null) overlay.setVisibility(View.GONE); }
+                rebuildCanvas(); refreshProps();
+                toast(in.locked?"Image locked":"Image unlocked"); });
+            lock.setContentDescription(in.locked?"Unlock image":"Lock image");
+            LinearLayout.LayoutParams lockp=lp(dp(52),dp(46),0); lockp.rightMargin=dp(6);
+            r.addView(lock,lockp);
             Button ham=smallBtn("☰",v->windowInnerMenu(l,in));
             r.addView(ham,lp(dp(52),dp(46),0));
             LinearLayout.LayoutParams rp=lp(-1,-2,0); rp.bottomMargin=dp(6);
@@ -1811,17 +2153,35 @@ public class MainActivity extends Activity {
             Inner in=l.inners.get(l.innerSel);
             Button tr=smallBtn("Transform selected image",
                 v->enterTransform(l,l.inners.indexOf(in)));
+            tr.setEnabled(!in.locked); tr.setAlpha(in.locked?.45f:1f);
             LinearLayout.LayoutParams trp=lp(dp(280),dp(46),0); trp.topMargin=dp(8);
             propsInner.addView(tr,trp);
             propsInner.addView(tv("Selected window image opacity",14,LGREY,false));
             SeekBar os=new SeekBar(this); os.setMax(100);
             os.setProgress((int)(in.opacity*100));
+            os.setEnabled(!in.locked);
             os.setOnSeekBarChangeListener(seek(v->{
                 in.opacity=v/100f; layoutLayers(); markDirty(); }));
             propsInner.addView(os);
+            if(in.locked) propsInner.addView(
+                tv("🔒 Image locked — tap 🔓 to unlock.",14,ORANGE,true));
+            Button reset=smallBtn("Reset",v->resetInner(l,in));
+            reset.setEnabled(!in.locked); reset.setAlpha(in.locked?.45f:1f);
+            LinearLayout.LayoutParams rsp=lp(dp(220),dp(46),0);
+            rsp.topMargin=dp(14);
+            propsInner.addView(reset,rsp);
         }
     }
     void windowInnerMenu(Layer l,Inner in){
+        if(in.locked){
+            new AlertDialog.Builder(this).setTitle(in.name+" 🔒")
+                .setItems(new String[]{"Unlock image"},(d,w)->{
+                    in.locked=false; markDirty();
+                    rebuildCanvas(); refreshProps();
+                    toast("Image unlocked");
+                }).show();
+            return;
+        }
         new AlertDialog.Builder(this).setTitle(in.name)
             .setItems(new String[]{"Transform","Properties","Rename","Duplicate",
                 "Move up","Move down","Delete"},(d,w)->{
@@ -1842,7 +2202,7 @@ public class MainActivity extends Activity {
                     copy.name=in.name+" Copy"; copy.uri=in.uri;
                     copy.cx=in.cx; copy.cy=in.cy; copy.w=in.w; copy.h=in.h;
                     copy.rotation=in.rotation; copy.opacity=in.opacity;
-                    copy.aspect=in.aspect; copy.visible=in.visible; copy.bmp=in.bmp;
+                    copy.aspect=in.aspect; copy.visible=in.visible; copy.locked=in.locked; copy.bmp=in.bmp;
                     copy.fx=in.fx.copy();
                     l.inners.add(idx,copy); l.innerSel=idx; markDirty();
                     rebuildCanvas(); refreshProps();
@@ -1907,7 +2267,7 @@ public class MainActivity extends Activity {
             final float[] startY=new float[1]; final boolean[] dragging=new boolean[1];
             final int[] cur={idx};
             View.OnLongClickListener longDrag=view->{
-                dragging[0]=true; cur[0]=idx;
+                dragging[0]=true; cur[0]=idx; ghostStart(r,startY[0]);
                 if(view.getParent()!=null)
                     view.getParent().requestDisallowInterceptTouchEvent(true);
                 toast("Drag up/down to sort"); return true;
@@ -1924,12 +2284,12 @@ public class MainActivity extends Activity {
                     while(dy>dp(48)&&cur[0]>=0&&cur[0]<l.gallery.size()-1){
                         swapGallery(l,cur[0],cur[0]+1);
                         cur[0]++; dy-=dp(48); startY[0]+=dp(48); }
-                    r.setAlpha(.75f);
+                    ghostMove(e.getRawY(),cur[0]);
                     return true;
                 }
                 if(e.getAction()==MotionEvent.ACTION_UP
                         ||e.getAction()==MotionEvent.ACTION_CANCEL){
-                    if(dragging[0]){ dragging[0]=false; l.bmp=null; markDirty();
+                    if(dragging[0]){ dragging[0]=false; ghostEnd(); l.bmp=null; markDirty();
                         rebuildCanvas(); refreshProps(); }
                 }
                 return false;

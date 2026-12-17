@@ -1,10 +1,10 @@
-"""Build Orange Cat Shorts 0.03Stable Windows portable zip.
+"""Build Orange Cat Shorts 0.04Stable Windows portable zip.
 
 Pattern (Orange Cat suite): bundled Python embeddable + PySide6 win_amd64
 wheels (Essentials pruned + Addons QtMultimedia only) + ffmpeg.exe/ffprobe.exe
 + zig-cc launcher exe with icon. Downloads cached in build/downloads
 (downloaded here if missing). No installer, no registry.
-Output: dist/Orange Cat Shorts/ and ../Orange-Cat-Shorts-0.03Stable-Windows-Portable.zip
+Output: dist/Orange Cat Shorts/ and ../Orange-Cat-Shorts-0.04Stable-Windows-Portable.zip
 """
 import shutil, struct, subprocess, sys, tarfile, urllib.request, zipfile, zlib
 from pathlib import Path
@@ -12,7 +12,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent
 DL = ROOT / "build" / "downloads"
 DIST = ROOT / "dist" / "Orange Cat Shorts"
-ZIP = ROOT.parent / "Orange-Cat-Shorts-0.03Stable-Windows-Portable.zip"
+ZIP = ROOT.parent / "Orange-Cat-Shorts-0.04Stable-Windows-Portable.zip"
 PYSIDE_VER = "6.8.1"
 
 DOWNLOADS = {
@@ -33,46 +33,27 @@ def ensure_downloads():
                         "--implementation", "cp", "--abi", "cp312", "--only-binary=:all:",
                         f"PySide6=={PYSIDE_VER}"], check=True)
 
-# ---- icon: stdlib-drawn orange cat on navy, PNG-in-ICO ----
-def _png(size):
-    navy, orange, white = (23, 16, 46, 255), (255, 121, 0, 255), (255, 255, 255, 255)
-    def inside_tri(x, y, pts):
-        def sign(p, a, b): return (p[0]-b[0])*(a[1]-b[1]) - (a[0]-b[0])*(p[1]-b[1])
-        d = [sign((x, y), pts[i], pts[(i+1) % 3]) for i in range(3)]
-        return not (any(v < 0 for v in d) and any(v > 0 for v in d))
-    rows = []
-    s = size / 192.0
-    for yy in range(size):
-        row = bytearray(b"\x00")
-        for xx in range(size):
-            x, y = xx / s, yy / s
-            # rounded rect
-            r = 42; cx = min(max(x, r), 192-r); cy = min(max(y, r), 192-r)
-            px = navy if (x-cx)**2 + (y-cy)**2 <= r*r or (r <= x <= 192-r or r <= y <= 192-r) and 0 <= x < 192 and 0 <= y < 192 else (0, 0, 0, 0)
-            if inside_tri(x, y, [(42, 92), (48, 26), (90, 62)]) or inside_tri(x, y, [(150, 92), (144, 26), (102, 62)]):
-                px = orange
-            if ((x-96)/66)**2 + ((y-111)/57)**2 <= 1: px = orange
-            if ((x-75)/9)**2 + ((y-114)/12)**2 <= 1 or ((x-117)/9)**2 + ((y-114)/12)**2 <= 1: px = navy
-            if inside_tri(x, y, [(84, 128), (84, 158), (112, 143)]): px = white
-            row += bytes(px)
-        rows.append(bytes(row))
-    raw = b"".join(rows)
-    def chunk(tag, data):
-        c = struct.pack(">I", len(data)) + tag + data
-        return c + struct.pack(">I", zlib.crc32(tag + data) & 0xffffffff)
-    return (b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", size, size, 8, 6, 0, 0, 0))
-            + chunk(b"IDAT", zlib.compress(raw)) + chunk(b"IEND", b""))
-
+# ---- icon: Cat's extracted Orange Cat Shorts icon, PNG-in-ICO ----
+# Source: workspace/orange-cat-icons/extracted_reduced/ (1000x1000).
+# Requires Pillow on the build machine (present on Loreen's VM).
+ICON_SRC = ROOT.parent.parent / "orange-cat-icons" / "extracted_reduced" / "Orange Cat Shorts.png"
 def make_ico(path):
+    from PIL import Image
+    import io
+    src = Image.open(ICON_SRC).convert("RGBA")
     sizes = [256, 64, 48, 32, 16]
-    pngs = [_png(s) for s in sizes]
+    pngs = []
+    for size in sizes:
+        buf = io.BytesIO()
+        src.resize((size, size), Image.LANCZOS).save(buf, "PNG")
+        pngs.append(buf.getvalue())
     header = struct.pack("<HHH", 0, 1, len(sizes))
     offset = len(header) + 16 * len(sizes); entries = b""
-    for s, png in zip(sizes, pngs):
-        entries += struct.pack("<BBBBHHII", s % 256, s % 256, 0, 0, 1, 32, len(png), offset)
+    for size, png in zip(sizes, pngs):
+        entries += struct.pack("<BBBBHHII", size % 256, size % 256, 0, 0, 1, 32, len(png), offset)
         offset += len(png)
     path.write_bytes(header + entries + b"".join(pngs))
-    (path.with_suffix(".png")).write_bytes(pngs[1])
+    (path.with_suffix(".png")).write_bytes(pngs[0])  # 256px, window icon
 
 def extract(z, d):
     d.mkdir(parents=True, exist_ok=True)

@@ -1,0 +1,87 @@
+<?xml version="1.0" encoding="utf-8"?>
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:layout_width="match_parent"
+    android:layout_height="wrap_content"
+    android:orientation="vertical"
+    android:background="#3D3D3D"
+    android:padding="6dp">
+    <ImageView
+        android:id="@+id/item_thumb"
+        android:layout_width="match_parent"
+        android:layout_height="90dp"
+        android:scaleType="centerCrop"
+        android:background="#555555" />
+    <ProgressBar
+        android:id="@+id/item_progress"
+        style="?android:attr/progressBarStyleHorizontal"
+        android:layout_width="match_parent"
+        android:layout_height="8dp"
+        android:layout_marginTop="4dp"
+        android:max="100"
+        android:progress="0" />
+    <TextView
+        android:id="@+id/item_unlink"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:textColor="#FF8A8A"
+        android:textSize="11sp"
+        android:textStyle="bold"
+        android:visibility="gone" />
+    <TextView
+        android:id="@+id/item_name"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:textColor="#F2F2F2"
+        android:textSize="12sp"
+        android:maxLines="2"
+        android:ellipsize="end" />
+    <LinearLayout
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:orientation="horizontal">
+        <Button
+            android:id="@+id/item_open"
+            android:layout_width="0dp"
+            android:layout_height="34dp"
+            android:layout_weight="1"
+            android:text="Open"
+            android:textSize="11sp"
+            android:textAllCaps="false"
+            android:padding="2dp" />
+        <Button
+            android:id="@+id/item_notes"
+            android:layout_width="0dp"
+            android:layout_height="34dp"
+            android:layout_weight="1"
+            android:text="Notes"
+            android:textSize="11sp"
+            android:textAllCaps="false"
+            android:padding="2dp" />
+        <Button
+            android:id="@+id/item_progress_btn"
+            android:layout_width="0dp"
+            android:layout_height="34dp"
+            android:layout_weight="1"
+            android:text="Progress"
+            android:textSize="11sp"
+            android:textAllCaps="false"
+            android:padding="2dp" />
+        <Button
+            android:id="@+id/item_move"
+            android:layout_width="0dp"
+            android:layout_height="34dp"
+            android:layout_weight="1"
+            android:text="Move"
+            android:textSize="11sp"
+            android:textAllCaps="false"
+            android:padding="2dp" />
+    </LinearLayout>
+    <TextView
+        android:id="@+id/item_status"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:textColor="#FFC46B"
+        android:textSize="12sp"
+        android:textStyle="bold"
+        android:visibility="gone" />
+</LinearLayout>

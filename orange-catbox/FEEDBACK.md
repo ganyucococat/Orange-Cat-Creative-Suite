@@ -194,3 +194,26 @@ when done.
   Drive stable upload: first approval timed out 2026-12-17; Cat approved
   retry ~16:38 +08. Older Drive APKs left in place (no deletion
   instruction).
+- Retry completed 2026-12-17 ~16:38-16:40 +08 at Cat's approval:
+  Creative Suite orange-catbox/ commit 272ba4a (read-back manifest
+  0.06Stable/vc6 verified, incl. CatboxService.java); Drive Output
+  anyone-with-link https://drive.google.com/file/d/17EWrd3NvAHG8bJKhwPgN1aqi6zwTOZyB/view?usp=drivesdk
+  (49,662 bytes, size matches local, shared verified). Older Drive APKs
+  left in place.
+
+## 0.07Stable built 2026-12-18 — new icon only (APK only, no Drive/GitHub)
+- Cat correction: "Stable apps stable next icon only." 0.06Stable was stable,
+  so this is **0.07Stable**, vc7, package `com.orangecat.catbox`, same Orange
+  Cat cert `2ec705bb…` as 0.06Stable (updates in place), 74,238 bytes,
+  sha256 `c8f77dc8…`. A plain 0.07 build made minutes earlier under the
+  original brief was superseded and deleted.
+- ICON ONLY change: Cat's `Orange Catbox.png`
+  (orange-cat-icons/extracted_reduced/, 1000×1000) resized to 192×192
+  `app/res/mipmap-xxxhdpi/ic_launcher.png`; build.sh no longer generates the
+  old box icon and uses `aapt2 compile --no-crunch` so the icon in the APK is
+  byte/pixel-exact vs the resized art (verified by extraction). Only other
+  edits are the version labels (manifest/title 0.07Stable). No ghost drag:
+  the selected-files list is a plain text list, not reorderable, and no
+  sorting UI was invented (per brief; also stable = icon only).
+- NOT device-verified: new launcher icon appearance; pairing/transfer/
+  background behaviour unchanged from 0.06Stable. Repo/Drive untouched.

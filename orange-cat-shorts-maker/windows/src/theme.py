@@ -39,6 +39,10 @@ QMenu::item:selected{{background:{ORANGE}}}
 QToolTip{{background:{PANEL};color:{WHITE};border:2px solid {ORANGE};border-radius:8px;padding:6px}}
 """
 def app_icon():
+    import os
+    from PySide6.QtGui import QIcon as _QI
+    _p=os.path.join(os.path.dirname(os.path.abspath(__file__)),"assets","app-icon.png")
+    if os.path.isfile(_p): return _QI(_p)
     from PySide6.QtCore import Qt, QPoint
     from PySide6.QtGui import QColor, QIcon, QPainter, QPixmap, QPolygon
     pix=QPixmap(192,192); pix.fill(Qt.GlobalColor.transparent)

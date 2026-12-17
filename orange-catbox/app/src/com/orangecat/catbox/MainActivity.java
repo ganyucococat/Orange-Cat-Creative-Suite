@@ -426,7 +426,7 @@ public class MainActivity extends Activity {
         root.setBackgroundColor(Color.rgb(255, 248, 240));
         scroll.addView(root);
 
-        TextView title = label("Orange Catbox 0.06Stable", 26, true);
+        TextView title = label("Orange Catbox 0.07Stable", 26, true);
         title.setTextColor(Color.rgb(255, 121, 0));
         root.addView(title);
         statusText = label("", 15, false); root.addView(statusText);

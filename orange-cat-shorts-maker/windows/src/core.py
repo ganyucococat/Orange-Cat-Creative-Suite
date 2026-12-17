@@ -4,7 +4,7 @@ import copy, json, os, re, subprocess, sys
 from dataclasses import dataclass, field, asdict
 from pathlib import Path
 
-VERSION = "0.03Stable"
+VERSION = "0.04Stable"
 VIDEO_EXTS = {".mp4",".mkv",".mov",".webm",".avi",".m4v",".wmv",".flv",".ts",".mts",".m2ts",".mpg",".mpeg",".3gp",".ogv",".vob",".asf",".rmvb",".divx"}
 
 def is_video(p): return Path(p).suffix.lower() in VIDEO_EXTS

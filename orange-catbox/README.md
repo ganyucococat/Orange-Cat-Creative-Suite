@@ -75,6 +75,6 @@ available or drops.
 - Username is broadcast in plain text to anyone scanning nearby while the app
   is open.
 
-Package `com.orangecat.catbox`, version 0.06Stable (vc6), min Android 10.
+Package `com.orangecat.catbox`, version 0.07Stable (vc7), min Android 10.
 Build: `./build.sh` (needs the shared Orange Cat `toolchain/` beside it —
 JDK 17, Android SDK 34, signing keystore; not in this repo).

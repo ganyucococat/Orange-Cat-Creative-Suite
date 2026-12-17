@@ -1,4 +1,4 @@
-# Orange Cat Shorts 0.03Stable — Windows Portable
+# Orange Cat Shorts 0.04Stable — Windows Portable
 
 Windows PC version of Orange Cat Shorts (Android 0.02). No installer:
 extract the whole folder and run **Orange Cat Shorts.exe**.

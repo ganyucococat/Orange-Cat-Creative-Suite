@@ -17,7 +17,7 @@ import org.json.*;
 import java.io.*;
 import java.util.*;
 
-// Orange Cat Shorts 0.03Stable (Thumbnail Maker editor reused)
+// Orange Cat Shorts 0.04Stable (Thumbnail Maker editor reused)
 public class MainActivity extends Activity {
     static final int ORANGE=Color.rgb(255,121,0), DARK=Color.rgb(23,16,46),
         GREY=Color.rgb(58,58,64), LGREY=Color.rgb(210,210,215),
@@ -134,6 +134,7 @@ public class MainActivity extends Activity {
         else super.onBackPressed();
     }
     int dp(float v){ return (int)(v*getResources().getDisplayMetrics().density); }
+
     TextView tv(String s,float sz,int col,boolean bold){
         TextView t=new TextView(this); t.setText(s); t.setTextSize(sz); t.setTextColor(col);
         if(bold) t.setTypeface(Typeface.DEFAULT_BOLD); return t;
@@ -2928,7 +2929,7 @@ public class MainActivity extends Activity {
         m.setPadding(dp(32),dp(32),dp(32),dp(32));
         TextView t=tv("🐱  Orange Cat Shorts",32,ORANGE,true);
         t.setGravity(Gravity.CENTER); m.addView(t,lp(-1,-2,0));
-        TextView v=tv("0.03Stable",15,LGREY,false); v.setGravity(Gravity.CENTER);
+        TextView v=tv("0.04Stable",15,LGREY,false); v.setGravity(Gravity.CENTER);
         LinearLayout.LayoutParams vp=lp(-1,-2,0); vp.topMargin=dp(6); m.addView(v,vp);
         Button sel=btn("Select Files",x->showExplorer());
         LinearLayout.LayoutParams sp=lp(dp(420),dp(76),0); sp.topMargin=dp(56);

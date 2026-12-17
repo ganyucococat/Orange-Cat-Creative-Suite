@@ -11,27 +11,14 @@ OUT="$PWD/build"
 rm -rf "$OUT"
 mkdir -p "$OUT/classes" "$OUT/dex"
 
-# launcher icon (generated orange square with cat-ear triangles via PNG from python)
+# launcher icon: Cat's extracted icon, resized to xxxhdpi 192px
 mkdir -p app/res/mipmap-xxxhdpi
 python3 - <<'PY'
-import struct, zlib
-W=H=192
-def px(x,y):
-    # orange background, darker ears, white muzzle-ish centre
-    if (x<56 and y<56 and x+y>28) or (x>W-56 and y<56 and (W-x)+y>28):
-        return (255,255,255,255)
-    if 56<x<136 and 80<y<160:
-        return (255,121,0,255)
-    return (255,121,0,255)
-raw=b''.join(b'\x00'+b''.join(struct.pack('4B',*px(x,y)) for x in range(W)) for y in range(H))
-def chunk(t,d):
-    c=struct.pack('>I',len(d))+t+d
-    return c+struct.pack('>I',zlib.crc32(t+d)&0xffffffff)
-png=b'\x89PNG\r\n\x1a\n'+chunk(b'IHDR',struct.pack('>IIBBBBB',W,H,8,6,0,0,0))+chunk(b'IDAT',zlib.compress(raw))+chunk(b'IEND',b'')
-open('app/res/mipmap-xxxhdpi/ic_launcher.png','wb').write(png)
+from PIL import Image
+Image.open("../orange-cat-icons/extracted_reduced/Orange Cat Shorts.png").convert("RGBA").resize((192,192),Image.LANCZOS).save("app/res/mipmap-xxxhdpi/ic_launcher.png")
 PY
 
-"$BT/aapt2" compile --dir app/res -o "$OUT/res.zip"
+"$BT/aapt2" compile --no-crunch --dir app/res -o "$OUT/res.zip"
 "$BT/aapt2" link -o "$OUT/unsigned.apk" -I "$ANDROID_JAR" \
   --manifest app/AndroidManifest.xml "$OUT/res.zip" \
   --java "$OUT/gen" --min-sdk-version 29 --target-sdk-version 34
@@ -52,7 +39,7 @@ if [ ! -f toolchain/debug.keystore ]; then
     -validity 10000 -dname "CN=OrangeCatPng" >/dev/null 2>&1
 fi
 "$BT/apksigner" sign --ks toolchain/debug.keystore --ks-pass pass:android \
-  --key-pass pass:android --out Orange-Cat-Shorts-0.03Stable.apk "$OUT/aligned.apk"
-"$BT/apksigner" verify --print-certs Orange-Cat-Shorts-0.03Stable.apk | head -2 || true
-"$BT/aapt2" dump badging Orange-Cat-Shorts-0.03Stable.apk | head -3 || true
-ls -la Orange-Cat-Shorts-0.03Stable.apk
+  --key-pass pass:android --out Orange-Cat-Shorts-0.04Stable.apk "$OUT/aligned.apk"
+"$BT/apksigner" verify --print-certs Orange-Cat-Shorts-0.04Stable.apk | head -2 || true
+"$BT/aapt2" dump badging Orange-Cat-Shorts-0.04Stable.apk | head -3 || true
+ls -la Orange-Cat-Shorts-0.04Stable.apk

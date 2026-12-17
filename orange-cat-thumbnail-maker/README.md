@@ -1,6 +1,6 @@
 # Orange Cat Thumbnail Maker
 
-0.10 — thumbnail editor Android app (package com.orangecat.thumbnailmaker):
+0.12 — thumbnail editor Android app (package com.orangecat.thumbnailmaker):
 project menu, Broadcaster-style editor, Add Image / Video Screenshot / Window /
 Gallery / Text / Solids, PSD/CSP/.octhumb/PNG/JPG export, CSP/PSD/.octhumb
 import, Add Fonts.

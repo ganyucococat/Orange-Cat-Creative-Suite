@@ -13,25 +13,11 @@ OUT="$PWD/build"
 rm -rf "$OUT"
 mkdir -p "$OUT/classes" "$OUT/dex" app/res/mipmap-xxxhdpi
 
-# launcher icon: orange box with cat ears
-python3 - <<'PY'
-import struct, zlib
-W=H=192
-def px(x,y):
-    if (x<56 and y<56 and x+y>28) or (x>W-56 and y<56 and (W-x)+y>28):
-        return (255,255,255,255)          # ear cut-outs
-    if 36<x<156 and 64<y<168:
-        return (255,121,0,255) if not (36<x<156 and 100<y<112) else (200,80,0,255)  # box + lid line
-    return (255,248,240,255)
-raw=b''.join(b'\x00'+b''.join(struct.pack('4B',*px(x,y)) for x in range(W)) for y in range(H))
-def chunk(t,d):
-    c=struct.pack('>I',len(d))+t+d
-    return c+struct.pack('>I',zlib.crc32(t+d)&0xffffffff)
-png=b'\x89PNG\r\n\x1a\n'+chunk(b'IHDR',struct.pack('>IIBBBBB',W,H,8,6,0,0,0))+chunk(b'IDAT',zlib.compress(raw))+chunk(b'IEND',b'')
-open('app/res/mipmap-xxxhdpi/ic_launcher.png','wb').write(png)
-PY
+# launcher icon: Cat's new icon 'Orange Catbox.png' (orange-cat-icons/extracted_reduced/),
+# resized 1000x1000 -> 192x192 into app/res/mipmap-xxxhdpi/ic_launcher.png
+mkdir -p app/res/mipmap-xxxhdpi
 
-"$BT/aapt2" compile --dir app/res -o "$OUT/res.zip"
+"$BT/aapt2" compile --no-crunch --dir app/res -o "$OUT/res.zip"
 "$BT/aapt2" link -o "$OUT/unsigned.apk" -I "$ANDROID_JAR" \
   --manifest app/AndroidManifest.xml "$OUT/res.zip" \
   --java "$OUT/gen" --min-sdk-version 29 --target-sdk-version 34
@@ -46,8 +32,8 @@ javac -encoding UTF-8 -source 17 -target 17 -classpath "$ANDROID_JAR" \
 cd "$OUT/dex" && zip -q ../unsigned.apk classes.dex && cd ../..
 "$BT/zipalign" -f 4 "$OUT/unsigned.apk" "$OUT/aligned.apk"
 "$BT/apksigner" sign --ks toolchain/debug.keystore --ks-pass pass:android \
-  --key-pass pass:android --out Orange-Catbox-0.06Stable.apk "$OUT/aligned.apk"
-"$BT/apksigner" verify --print-certs Orange-Catbox-0.06Stable.apk | head -2 || true
-"$BT/aapt2" dump badging Orange-Catbox-0.06Stable.apk | head -3 || true
-ls -la Orange-Catbox-0.06Stable.apk
-sha256sum Orange-Catbox-0.06Stable.apk
+  --key-pass pass:android --out Orange-Catbox-0.07Stable.apk "$OUT/aligned.apk"
+"$BT/apksigner" verify --print-certs Orange-Catbox-0.07Stable.apk | head -2 || true
+"$BT/aapt2" dump badging Orange-Catbox-0.07Stable.apk | head -3 || true
+ls -la Orange-Catbox-0.07Stable.apk
+sha256sum Orange-Catbox-0.07Stable.apk
